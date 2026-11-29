@@ -18,9 +18,12 @@ Use the `ios-release` GitHub environment with a deployment branch policy for
 - `IOS_DISTRIBUTION_P12_PASSWORD` holds the password for the `.p12` export.
 - `IOS_PROVISIONING_PROFILE_BASE64` holds the base64-encoded App Store
   distribution profile for `cool.gravitas.river`, with production APNs and the
-  matching distribution certificate.
+  matching distribution certificate and `group.cool.gravitas.river`.
+- `IOS_NOTIFICATION_PROVISIONING_PROFILE_BASE64` holds the base64-encoded App Store
+  profile for `cool.gravitas.river.NotificationService`, with the same certificate,
+  River App Group and shared Keychain access.
 - `IOS_ASC_KEY_BASE64` holds the base64-encoded `.p8` for an App Store Connect
-  team API key allowed to manage signing identifiers, capabilities and profiles as well as upload builds.
+  team API key with the Developer role or another role allowed to upload builds.
 - `IOS_ASC_KEY_ID` and `IOS_ASC_ISSUER_ID` identify that App Store Connect key.
 
 On macOS, pipe base64 output from a credential file directly to GitHub.
@@ -43,11 +46,23 @@ app's existing tester group configuration.
 
 The signed app embeds `cool.gravitas.river.NotificationService`. The app and
 extension share `group.cool.gravitas.river` and the app's original Keychain access
-group. The release script uses the existing App Store Connect key with Xcode's
-automatic provisioning to register the extension and App Group and refresh both
-profiles. It preserves the imported distribution certificate and verifies the
-exported app/extension entitlements. The API key needs Certificates, Identifiers
-& Profiles access; a key restricted to upload-only cannot provision this release.
+group. Before the first release with this extension:
+
+1. In [Apple Developer identifiers](https://developer.apple.com/account/resources/identifiers/list),
+   register App Group `group.cool.gravitas.river`, enable App Groups on the existing
+   `cool.gravitas.river` App ID, and assign that group. Register explicit App ID
+   `cool.gravitas.river.NotificationService` and assign the same group.
+2. Regenerate the app's App Store distribution profile with production APNs and
+   the App Group, then create an App Store profile for the extension. Select the
+   existing River distribution certificate for both; no new certificate is needed.
+3. Update `IOS_PROVISIONING_PROFILE_BASE64` and set
+   `IOS_NOTIFICATION_PROVISIONING_PROFILE_BASE64` in the main-only `ios-release`
+   environment using the base64 command above.
+
+The release script verifies both profiles, signs both targets with the existing
+permanent key, and checks the exported app/extension entitlements. Group assignment
+is a one-time Developer portal step; the upload API key does not expose App Group
+registration/assignment. After this setup, ordinary releases remain automatic.
 
 Open the updated app once to migrate the existing encrypted Matrix store into
 the App Group. The database key and Matrix session stay in the device-only
