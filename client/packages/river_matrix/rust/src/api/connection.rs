@@ -45,7 +45,8 @@ impl MatrixConnection {
         if crate::ios::configuration(store)?.is_none() {
             return Ok(crate::ios::Operation { core, _lock: None });
         }
-        let lock = crate::ios::lock(store).await?;
+        let lock = crate::ios::shared_lock(store).await?;
+        let _reload = crate::ios::RELOAD.lock().await;
         let config =
             crate::ios::configuration(store)?.context("Notification session unavailable")?;
         let core = with_registry(|clients| clients.get(&self.id).cloned())
@@ -80,7 +81,7 @@ impl MatrixConnection {
     ) -> Result<Self> {
         #[cfg(any(target_os = "ios", test))]
         let core = if crate::ios::configuration(&store)?.is_some() {
-            let _lock = crate::ios::lock(&store).await?;
+            let _lock = crate::ios::shared_lock(&store).await?;
             crate::ios::open(
                 &crate::ios::configuration(&store)?.context("Notification session unavailable")?,
             )

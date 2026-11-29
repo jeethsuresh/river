@@ -67,6 +67,26 @@ pub(crate) async fn lock(store: &str) -> Result<File> {
     }
 }
 
+// Concurrent requests in the foreground share one process lease. Large media
+// requests must not block the app's ordinary sync, sends or credential reads.
+#[cfg(any(target_os = "ios", test))]
+pub(crate) async fn shared_lock(store: &str) -> Result<std::sync::Arc<File>> {
+    static LEASES: tokio::sync::Mutex<
+        Option<std::collections::HashMap<String, std::sync::Weak<File>>>,
+    > = tokio::sync::Mutex::const_new(None);
+    let mut leases = LEASES.lock().await;
+    let leases = leases.get_or_insert_with(Default::default);
+    if let Some(file) = leases.get(store).and_then(std::sync::Weak::upgrade) {
+        return Ok(file);
+    }
+    let file = std::sync::Arc::new(lock(store).await?);
+    leases.retain(|_, lease| lease.strong_count() > 0);
+    leases.insert(store.to_owned(), std::sync::Arc::downgrade(&file));
+    Ok(file)
+}
+#[cfg(any(target_os = "ios", test))]
+pub(crate) static RELOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub(crate) async fn open(config: &Value) -> Result<MatrixCore> {
     let text = |key| config[key].as_str().context("Invalid notification session");
     MatrixCore::open(
@@ -82,7 +102,7 @@ pub(crate) async fn open(config: &Value) -> Result<MatrixCore> {
 #[cfg(any(target_os = "ios", test))]
 pub(crate) struct Operation {
     pub(crate) core: std::sync::Arc<MatrixCore>,
-    pub(crate) _lock: Option<File>,
+    pub(crate) _lock: Option<std::sync::Arc<File>>,
 }
 #[cfg(any(target_os = "ios", test))]
 impl std::ops::Deref for Operation {
@@ -233,6 +253,25 @@ pub(crate) mod tests {
                 .to_string()
                 .contains("disabled")
         );
+        std::fs::remove_dir_all(path)?;
+        Ok(())
+    }
+    #[tokio::test]
+    async fn foreground_requests_share_a_lease_while_the_extension_waits() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("river-concurrent-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&path)?;
+        let store = path.to_str().unwrap();
+        let first = shared_lock(store).await?;
+        let second = tokio::time::timeout(Duration::from_millis(100), shared_lock(store)).await??;
+        assert!(std::sync::Arc::ptr_eq(&first, &second));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(75), lock(store))
+                .await
+                .is_err()
+        );
+        drop(first);
+        drop(second);
+        drop(tokio::time::timeout(Duration::from_secs(1), lock(store)).await??);
         std::fs::remove_dir_all(path)?;
         Ok(())
     }
