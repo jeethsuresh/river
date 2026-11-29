@@ -257,6 +257,24 @@ pub(crate) mod tests {
         Ok(())
     }
     #[tokio::test]
+    async fn unrelated_homeservers_keep_their_existing_session_storage() -> Result<()> {
+        let path =
+            std::env::temp_dir().join(format!("river-custom-server-{}", uuid::Uuid::new_v4()));
+        let core = MatrixCore::open(
+            "https://127.0.0.1:9".into(),
+            "@alice:custom.test".into(),
+            path.to_str().unwrap().into(),
+            "isolated-custom-server-passphrase-long-enough".into(),
+            None,
+        )
+        .await?;
+        assert!(core.ios_store.is_none());
+        core.close(false).await?;
+        drop(core);
+        std::fs::remove_dir_all(path)?;
+        Ok(())
+    }
+    #[tokio::test]
     async fn foreground_requests_share_a_lease_while_the_extension_waits() -> Result<()> {
         let path = std::env::temp_dir().join(format!("river-concurrent-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&path)?;

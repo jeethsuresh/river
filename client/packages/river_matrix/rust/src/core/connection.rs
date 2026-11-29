@@ -143,7 +143,9 @@ impl MatrixCore {
         let builder = builder.indexeddb_store(&store, Some(&store_key));
         let client = builder.build().await.map_err(sdk_error)?;
         #[cfg(any(target_os = "ios", test))]
-        if crate::ios::configuration(&store)?.is_some() {
+        let ios_shared = crate::ios::configuration(&store)?.is_some();
+        #[cfg(any(target_os = "ios", test))]
+        if ios_shared {
             let saved_store = store.clone();
             client.set_session_callbacks(
                 Box::new(|_| Err("Use the serialized River session".into())),
@@ -165,7 +167,7 @@ impl MatrixCore {
                 .map_err(sdk_error)?;
         }
         #[cfg(any(target_os = "ios", test))]
-        if crate::ios::configuration(&store)?.is_some() {
+        if ios_shared {
             client
                 .encryption()
                 .wait_for_e2ee_initialization_tasks()
@@ -174,7 +176,7 @@ impl MatrixCore {
         let mut core = Self::from_client(client, own_user, holder);
         #[cfg(any(target_os = "ios", test))]
         {
-            core.ios_store = Some(store);
+            core.ios_store = ios_shared.then_some(store);
         }
         core.local_key = Some(zeroize::Zeroizing::new(store_key));
         Ok(core)

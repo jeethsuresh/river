@@ -4,6 +4,7 @@
   "versionCode": 47,
   "changes": [
     "iPhone message notifications show message text for both encrypted and unencrypted conversations.",
-    "Encrypted notification previews are decrypted on your device before display. Missing keys or network access keep a generic alert."
+    "Encrypted notification previews are decrypted on your device before display. Missing keys or network access keep a generic alert.",
+    "Open River once after updating on iPhone to enable local notification previews."
   ]
 }

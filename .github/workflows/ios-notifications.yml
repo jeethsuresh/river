@@ -30,6 +30,12 @@ jobs:
           flutter --no-version-check build ios --simulator --debug --no-codesign --no-pub
       - name: Exercise notification content, account isolation and expiry
         run: |
+          simulator=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(device["udid"] for runtime, items in devices.items()
+                     if ".iOS-" in runtime for device in items
+                     if device["name"].startswith("iPhone")))')
           xcodebuild test -workspace client/ios/Runner.xcworkspace -scheme Runner \
-            -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
+            -configuration Debug -destination "platform=iOS Simulator,id=$simulator" \
             -disableAutomaticPackageResolution CODE_SIGNING_ALLOWED=NO
