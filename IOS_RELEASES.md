@@ -20,7 +20,7 @@ Use the `ios-release` GitHub environment with a deployment branch policy for
   distribution profile for `cool.gravitas.river`, with production APNs and the
   matching distribution certificate.
 - `IOS_ASC_KEY_BASE64` holds the base64-encoded `.p8` for an App Store Connect
-  team API key with the Developer role or another role allowed to upload builds.
+  team API key allowed to manage signing identifiers, capabilities and profiles as well as upload builds.
 - `IOS_ASC_KEY_ID` and `IOS_ASC_ISSUER_ID` identify that App Store Connect key.
 
 On macOS, pipe base64 output from a credential file directly to GitHub.
@@ -38,3 +38,31 @@ The Actions summary records the version, build number, and source commit after
 Apple accepts the upload. In App Store Connect, open River’s TestFlight tab and
 confirm that the build finishes processing. TestFlight distribution follows the
 app's existing tester group configuration.
+
+## Local notification previews
+
+The signed app embeds `cool.gravitas.river.NotificationService`. The app and
+extension share `group.cool.gravitas.river` and the app's original Keychain access
+group. The release script uses the existing App Store Connect key with Xcode's
+automatic provisioning to register the extension and App Group and refresh both
+profiles. It preserves the imported distribution certificate and verifies the
+exported app/extension entitlements. The API key needs Certificates, Identifiers
+& Profiles access; a key restricted to upload-only cannot provision this release.
+
+Open the updated app once to migrate the existing encrypted Matrix store into
+the App Group. The database key and Matrix session stay in the device-only
+Keychain, available after first unlock. APNs carries event identifiers only;
+Private Store sets `mutable-content: 1`. The extension fetches the event and
+syncs missing encryption keys through the same Matrix device before replacing
+the alert. SDK store locks and a request lock coordinate the two processes and
+persist rotating credentials before another request. Logout disables previews
+immediately and removes shared credentials after disconnecting the device.
+
+Offline devices, unavailable keys, a device not yet unlocked after restart, and
+iOS's extension deadline keep the generic alert. iOS notification preview
+settings still control what is visible on the lock screen.
+
+The `iOS notification previews` workflow builds the actual app and embedded
+extension on every PR and runs simulator tests for replacement content, payload
+validation, logout during decryption, failures and expiration. Matrix protocol
+interop checks exercise actual encrypted event fetches and room-key sync.

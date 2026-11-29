@@ -55,8 +55,10 @@ use matrix_sdk::{
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-#[cfg(not(test))]
+#[cfg(all(not(test), not(target_os = "ios")))]
 const POLL_TIMEOUT: Duration = Duration::from_secs(20);
+#[cfg(all(not(test), target_os = "ios"))]
+const POLL_TIMEOUT: Duration = Duration::from_secs(1);
 #[cfg(test)]
 const POLL_TIMEOUT: Duration = Duration::from_millis(10);
 
@@ -64,6 +66,8 @@ const POLL_TIMEOUT: Duration = Duration::from_millis(10);
 /// SDK store. This object and its session are never sent to River's Go relay.
 pub struct MatrixCore {
     pub(crate) client: Client,
+    #[cfg(target_os = "ios")]
+    pub(crate) ios_store: Option<String>,
     pub(crate) local_key: Option<zeroize::Zeroizing<String>>,
     pub(crate) own_user: OwnedUserId,
     sliding: Mutex<Option<SlidingSync>>,
@@ -129,6 +133,18 @@ impl MatrixCore {
         #[cfg(target_family = "wasm")]
         let builder = builder.indexeddb_store(&store, Some(&store_key));
         let client = builder.build().await.map_err(sdk_error)?;
+        #[cfg(target_os = "ios")]
+        if crate::ios::configuration(&store)?.is_some() {
+            let saved_store = store.clone();
+            client.set_session_callbacks(
+                Box::new(|_| Err("Use the serialized River session".into())),
+                Box::new(move |client| {
+                    let session = client.matrix_auth().session().ok_or("Missing Matrix session")?;
+                    crate::ios::save(&saved_store, &serde_json::to_string(&session)?)?;
+                    Ok(())
+                }),
+            )?;
+        }
         if let Some(session) = session {
             client
                 .matrix_auth()
@@ -137,6 +153,8 @@ impl MatrixCore {
                 .map_err(sdk_error)?;
         }
         let mut core = Self::from_client(client, own_user, holder);
+        #[cfg(target_os = "ios")]
+        { core.ios_store = Some(store); }
         core.local_key = Some(zeroize::Zeroizing::new(store_key));
         Ok(core)
     }
@@ -169,6 +187,8 @@ impl MatrixCore {
         });
         Self {
             client,
+            #[cfg(target_os = "ios")]
+            ios_store: None,
             local_key: None,
             own_user,
             verification_flows,
@@ -211,7 +231,10 @@ impl MatrixCore {
             let _ = self.client.matrix_auth().logout().await;
             bail!("The Matrix account differs from the signed-in River account");
         }
-        self.credentials().await
+        let credentials = self.credentials().await?;
+        #[cfg(target_os = "ios")]
+        if let Some(store) = &self.ios_store { crate::ios::save(store, &credentials)?; }
+        Ok(credentials)
     }
 
     pub async fn credentials(&self) -> Result<String> {

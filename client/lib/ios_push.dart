@@ -17,6 +17,17 @@ class IOSPush {
     }
   }
 
+  static Future<Map<String, dynamic>> prepareMatrix(
+    Map<String, dynamic> configuration,
+  ) async {
+    if (!supported) return configuration;
+    return await channel.invokeMapMethod<String, dynamic>(
+          'prepareMatrix',
+          configuration,
+        ) ??
+        configuration;
+  }
+
   static Future<void> unbind() async {
     if (!supported) return;
     try {
@@ -26,6 +37,10 @@ class IOSPush {
     } on PlatformException {
       // Local sign-out can finish without a working notification service.
     }
+  }
+
+  static Future<void> clearMatrix() async {
+    if (supported) await channel.invokeMethod<void>('clearMatrix');
   }
 
   static Future<Map<String, dynamic>> takeOpen() async =>

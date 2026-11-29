@@ -8,17 +8,21 @@ import 'package:river_matrix/river_matrix.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'matrix_store_location.dart';
+import 'ios_push.dart';
 import 'performance.dart';
 import 'connection_health.dart';
 import 'secure_storage.dart';
 
 typedef MatrixJson = Map<String, dynamic>;
-typedef MatrixRequest =
-    Future<MatrixJson> Function(String path, {String method, MatrixJson? body});
+typedef MatrixRequest = Future<MatrixJson> Function(
+  String path, {
+  String method,
+  MatrixJson? body,
+});
 
-String _randomSecret() => base64UrlEncode(
-  List.generate(32, (_) => Random.secure().nextInt(256)),
-).replaceAll('=', '');
+String _randomSecret() =>
+    base64UrlEncode(List.generate(32, (_) => Random.secure().nextInt(256)))
+        .replaceAll('=', '');
 
 abstract interface class MatrixTransport {
   Future<MatrixJson> login(String token);
@@ -53,8 +57,9 @@ abstract interface class MatrixTransport {
   Future<void> close(bool logout);
 }
 
-typedef MatrixFactory =
-    Future<MatrixTransport> Function(MatrixJson configuration);
+typedef MatrixFactory = Future<MatrixTransport> Function(
+  MatrixJson configuration,
+);
 
 // Any authenticated SDK request can refresh its session, including a request
 // that subsequently fails. Complete the durable save before returning to UI.
@@ -451,6 +456,10 @@ class MatrixMessaging extends ChangeNotifier {
             config['homeserver'] != profile['issuer']) {
           throw StateError('Stored Matrix session belongs to another account');
         }
+        if (IOSPush.supported) {
+          config['subject'] = profile['sub'];
+          config.addAll(await IOSPush.prepareMatrix(config));
+        }
         final raw = await factory(config);
         if (generation != _generation || _disposed) {
           await raw.close(generation < _revokeBefore);
@@ -581,6 +590,10 @@ class MatrixMessaging extends ChangeNotifier {
           'store': data['store'],
           'store_key': data['store_key'],
         };
+        if (IOSPush.supported) {
+          config['subject'] = _profile!['sub'];
+          config.addAll(await IOSPush.prepareMatrix(config));
+        }
         engine = await factory(config);
         _guard(generation);
         await engine.login(result['login_token'] as String);
@@ -842,8 +855,7 @@ class MatrixMessaging extends ChangeNotifier {
             _transport = null;
             _credentialOwner = null;
             _connection.reset();
-            error =
-                'This Matrix device session expired. Connect and verify this device again.';
+            error = 'This Matrix device session expired. Connect and verify this device again.';
             try {
               await old?.close(false);
             } catch (_) {}
