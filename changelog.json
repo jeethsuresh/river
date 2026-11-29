@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
-  "version": "0.16.8",
-  "versionCode": 46,
+  "version": "0.16.9",
+  "versionCode": 47,
   "changes": [
-    "New River conversations open while message history loads.",
-    "Private conversation lists load faster when member details need to sync.",
-    "Private chats can recover from a device verification error using a participant-checked unencrypted route."
+    "iPhone message notifications show message text for both encrypted and unencrypted conversations.",
+    "Encrypted notification previews are decrypted on your device before display. Missing keys or network access keep a generic alert.",
+    "Open River once after updating on iPhone to enable local notification previews."
   ]
 }

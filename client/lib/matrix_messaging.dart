@@ -8,6 +8,7 @@ import 'package:river_matrix/river_matrix.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'matrix_store_location.dart';
+import 'ios_push.dart';
 import 'performance.dart';
 import 'connection_health.dart';
 import 'secure_storage.dart';
@@ -451,6 +452,11 @@ class MatrixMessaging extends ChangeNotifier {
             config['homeserver'] != profile['issuer']) {
           throw StateError('Stored Matrix session belongs to another account');
         }
+        if (IOSPush.supported) {
+          config['subject'] = profile['sub'];
+          config.addAll(await IOSPush.prepareMatrix(config));
+          _guard(generation);
+        }
         final raw = await factory(config);
         if (generation != _generation || _disposed) {
           await raw.close(generation < _revokeBefore);
@@ -581,6 +587,11 @@ class MatrixMessaging extends ChangeNotifier {
           'store': data['store'],
           'store_key': data['store_key'],
         };
+        if (IOSPush.supported) {
+          config['subject'] = _profile!['sub'];
+          config.addAll(await IOSPush.prepareMatrix(config));
+          _guard(generation);
+        }
         engine = await factory(config);
         _guard(generation);
         await engine.login(result['login_token'] as String);

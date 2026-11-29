@@ -33,6 +33,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    NotificationSession.installCallbacks()
     GeneratedPluginRegistrant.register(with: self)
     if let controller = window?.rootViewController as? FlutterViewController {
       let channel = FlutterMethodChannel(name: "cool.gravitas/apns", binaryMessenger: controller.binaryMessenger)
@@ -40,6 +41,22 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
       channel.setMethodCallHandler { [weak self] call, result in
         guard let self else { result(nil); return }
         switch call.method {
+        case "clearMatrix":
+          NotificationSession.clear()
+          result(nil)
+        case "prepareMatrix":
+          guard let config = call.arguments as? [String: Any] else {
+            result(FlutterError(code: "notification_session", message: "Invalid Matrix device", details: nil)); return
+          }
+          let preparation = NotificationSession.preparationToken()
+          DispatchQueue.global(qos: .userInitiated).async {
+            do {
+              let prepared = try NotificationSession.prepare(config, token: preparation)
+              DispatchQueue.main.async { result(prepared) }
+            } catch {
+              DispatchQueue.main.async { result(FlutterError(code: "notification_session", message: "Unable to prepare notification previews", details: nil)) }
+            }
+          }
         case "bind":
           let next = call.arguments as? String
           if self.credential != next || self.apnsToken == nil {
@@ -114,6 +131,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
 
   private func unbind(_ result: @escaping FlutterResult) {
     let previous = credential
+    NotificationSession.deactivate()
     credential = nil
     removeBinding(previous, result)
   }
