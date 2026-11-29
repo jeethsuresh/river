@@ -48,9 +48,10 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
           guard let config = call.arguments as? [String: Any] else {
             result(FlutterError(code: "notification_session", message: "Invalid Matrix device", details: nil)); return
           }
+          let preparation = NotificationSession.preparationToken()
           DispatchQueue.global(qos: .userInitiated).async {
             do {
-              let prepared = try NotificationSession.prepare(config)
+              let prepared = try NotificationSession.prepare(config, token: preparation)
               DispatchQueue.main.async { result(prepared) }
             } catch {
               DispatchQueue.main.async { result(FlutterError(code: "notification_session", message: "Unable to prepare notification previews", details: nil)) }

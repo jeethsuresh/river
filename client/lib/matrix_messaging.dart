@@ -14,15 +14,12 @@ import 'connection_health.dart';
 import 'secure_storage.dart';
 
 typedef MatrixJson = Map<String, dynamic>;
-typedef MatrixRequest = Future<MatrixJson> Function(
-  String path, {
-  String method,
-  MatrixJson? body,
-});
+typedef MatrixRequest =
+    Future<MatrixJson> Function(String path, {String method, MatrixJson? body});
 
-String _randomSecret() =>
-    base64UrlEncode(List.generate(32, (_) => Random.secure().nextInt(256)))
-        .replaceAll('=', '');
+String _randomSecret() => base64UrlEncode(
+  List.generate(32, (_) => Random.secure().nextInt(256)),
+).replaceAll('=', '');
 
 abstract interface class MatrixTransport {
   Future<MatrixJson> login(String token);
@@ -57,9 +54,8 @@ abstract interface class MatrixTransport {
   Future<void> close(bool logout);
 }
 
-typedef MatrixFactory = Future<MatrixTransport> Function(
-  MatrixJson configuration,
-);
+typedef MatrixFactory =
+    Future<MatrixTransport> Function(MatrixJson configuration);
 
 // Any authenticated SDK request can refresh its session, including a request
 // that subsequently fails. Complete the durable save before returning to UI.
@@ -459,6 +455,7 @@ class MatrixMessaging extends ChangeNotifier {
         if (IOSPush.supported) {
           config['subject'] = profile['sub'];
           config.addAll(await IOSPush.prepareMatrix(config));
+          _guard(generation);
         }
         final raw = await factory(config);
         if (generation != _generation || _disposed) {
@@ -593,6 +590,7 @@ class MatrixMessaging extends ChangeNotifier {
         if (IOSPush.supported) {
           config['subject'] = _profile!['sub'];
           config.addAll(await IOSPush.prepareMatrix(config));
+          _guard(generation);
         }
         engine = await factory(config);
         _guard(generation);
@@ -855,7 +853,8 @@ class MatrixMessaging extends ChangeNotifier {
             _transport = null;
             _credentialOwner = null;
             _connection.reset();
-            error = 'This Matrix device session expired. Connect and verify this device again.';
+            error =
+                'This Matrix device session expired. Connect and verify this device again.';
             try {
               await old?.close(false);
             } catch (_) {}

@@ -31,13 +31,14 @@ pub struct MatrixConnection {
 }
 
 impl MatrixConnection {
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", test)))]
     async fn core(&self) -> Result<SharedCore> {
         with_registry(|clients| clients.get(&self.id).cloned()).context("Matrix session is closed")
     }
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", test))]
     async fn core(&self) -> Result<crate::ios::Operation> {
-        let core = with_registry(|clients| clients.get(&self.id).cloned()).context("Matrix session is closed")?;
+        let core = with_registry(|clients| clients.get(&self.id).cloned())
+            .context("Matrix session is closed")?;
         let Some(store) = &core.ios_store else {
             return Ok(crate::ios::Operation { core, _lock: None });
         };
@@ -45,16 +46,30 @@ impl MatrixConnection {
             return Ok(crate::ios::Operation { core, _lock: None });
         }
         let lock = crate::ios::lock(store).await?;
-        let config = crate::ios::configuration(store)?.context("Notification session unavailable")?;
-        let core = with_registry(|clients| clients.get(&self.id).cloned()).context("Matrix session is closed")?;
-        let current = core.client.matrix_auth().session().map(|s| serde_json::to_string(&s)).transpose()?;
+        let config =
+            crate::ios::configuration(store)?.context("Notification session unavailable")?;
+        let core = with_registry(|clients| clients.get(&self.id).cloned())
+            .context("Matrix session is closed")?;
+        let current = core
+            .client
+            .matrix_auth()
+            .session()
+            .map(|s| serde_json::to_string(&s))
+            .transpose()?;
         let core = if config["session"].as_str() != current.as_deref() {
             core.close(false).await?;
             let replacement = SharedCore::new(crate::ios::open(&config).await?);
-            with_registry(|clients| { clients.insert(self.id.clone(), replacement.clone()); });
+            with_registry(|clients| {
+                clients.insert(self.id.clone(), replacement.clone());
+            });
             replacement
-        } else { core };
-        Ok(crate::ios::Operation { core, _lock: Some(lock) })
+        } else {
+            core
+        };
+        Ok(crate::ios::Operation {
+            core,
+            _lock: Some(lock),
+        })
     }
     pub async fn open(
         homeserver: String,
@@ -63,12 +78,17 @@ impl MatrixConnection {
         store_key: String,
         session: Option<String>,
     ) -> Result<Self> {
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", test))]
         let core = if crate::ios::configuration(&store)?.is_some() {
             let _lock = crate::ios::lock(&store).await?;
-            crate::ios::open(&crate::ios::configuration(&store)?.context("Notification session unavailable")?).await?
-        } else { MatrixCore::open(homeserver, expected_user, store, store_key, session).await? };
-        #[cfg(not(target_os = "ios"))]
+            crate::ios::open(
+                &crate::ios::configuration(&store)?.context("Notification session unavailable")?,
+            )
+            .await?
+        } else {
+            MatrixCore::open(homeserver, expected_user, store, store_key, session).await?
+        };
+        #[cfg(not(any(target_os = "ios", test)))]
         let core = MatrixCore::open(homeserver, expected_user, store, store_key, session).await?;
         let id = uuid::Uuid::new_v4().to_string();
         with_registry(|clients| clients.insert(id.clone(), SharedCore::new(core)));
@@ -107,7 +127,8 @@ impl MatrixConnection {
         content: String,
         transaction: String,
     ) -> Result<String> {
-        self.core().await?
+        self.core()
+            .await?
             .send(room, event_type, content, transaction)
             .await
     }
@@ -122,7 +143,8 @@ impl MatrixConnection {
         bytes: Vec<u8>,
         transaction: String,
     ) -> Result<String> {
-        self.core().await?
+        self.core()
+            .await?
             .send_attachment(room, name, content_type, bytes, transaction)
             .await
     }
@@ -148,10 +170,13 @@ impl MatrixConnection {
         self.core().await?.verification_qr(flow).await
     }
     pub async fn scan_verification_image(&self, flow: String, bytes: Vec<u8>) -> Result<String> {
-        self.core().await?.scan_verification_image(flow, bytes).await
+        self.core()
+            .await?
+            .scan_verification_image(flow, bytes)
+            .await
     }
     pub async fn close(&self, logout: bool) -> Result<()> {
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", test))]
         let _operation = self.core().await.ok();
         let core = with_registry(|clients| clients.remove(&self.id));
         if let Some(core) = core {

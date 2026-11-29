@@ -40,7 +40,14 @@ class IOSPush {
   }
 
   static Future<void> clearMatrix() async {
-    if (supported) await channel.invokeMethod<void>('clearMatrix');
+    if (!supported) return;
+    try {
+      await channel.invokeMethod<void>('clearMatrix');
+    } on MissingPluginException {
+      // A local runtime may not have the iOS bridge.
+    } on PlatformException {
+      // Sign-out must finish even if notification cleanup is unavailable.
+    }
   }
 
   static Future<Map<String, dynamic>> takeOpen() async =>

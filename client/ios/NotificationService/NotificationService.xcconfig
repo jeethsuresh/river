@@ -1,0 +1,2 @@
+// The extension needs release version values, without the app's Flutter/Pod links.
+#include "../Flutter/Generated.xcconfig"

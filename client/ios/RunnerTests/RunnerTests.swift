@@ -1,6 +1,7 @@
 import Foundation
 import UserNotifications
 import XCTest
+@testable import Runner
 
 final class RunnerTests: XCTestCase {
   private func request(subject: String = "alice", kind: String = "matrix.event") -> UNNotificationRequest {
@@ -16,6 +17,14 @@ final class RunnerTests: XCTestCase {
     let service = NotificationService()
     service.readSession = { ["enabled": true, "subject": "alice", "store": "/device/matrix", "generation": "login-1"] }
     return service
+  }
+  func testLogoutInvalidatesPendingNotificationSetup() {
+    let initial = NotificationSession.preparationToken()
+    NotificationSession.deactivate()
+    XCTAssertNotEqual(NotificationSession.preparationToken(), initial)
+    let disabled = NotificationSession.preparationToken()
+    NotificationSession.clear()
+    XCTAssertNotEqual(NotificationSession.preparationToken(), disabled)
   }
   func testResolvedMessageBodyIsDeliveredBeforeDisplay() {
     for body in ["Hello from an unencrypted chat", "Decrypted locally 🌊🔐"] {

@@ -8,6 +8,11 @@ import Security
 enum NotificationSession {
   static let group = "group.cool.gravitas.river"
   private static let mutex = NSRecursiveLock()
+  private static var revision = UUID().uuidString
+  static func preparationToken() -> String {
+    mutex.lock(); defer { mutex.unlock() }
+    return revision
+  }
   private static var query: [String: Any] {
     [kSecClass as String: kSecClassGenericPassword,
      kSecAttrService as String: "cool.gravitas.river.notifications",
@@ -39,15 +44,17 @@ enum NotificationSession {
   }
   static func deactivate() {
     mutex.lock(); defer { mutex.unlock() }
+    revision = UUID().uuidString
     guard var config = read() else { return }
     config["enabled"] = false
-    try? write(config)
+    do { try write(config) } catch { SecItemDelete(query as CFDictionary) }
   }
   static func clear() {
     mutex.lock(); defer { mutex.unlock() }
+    revision = UUID().uuidString
     SecItemDelete(query as CFDictionary)
   }
-  static func prepare(_ incoming: [String: Any]) throws -> [String: Any] {
+  static func prepare(_ incoming: [String: Any], token: String) throws -> [String: Any] {
     if incoming["homeserver"] as? String != "https://gravitas.cool" {
       clear(); return incoming
     }
@@ -85,6 +92,7 @@ enum NotificationSession {
     guard flock(descriptor, LOCK_EX) == 0 else { throw failure("Notification storage is busy") }
     defer { flock(descriptor, LOCK_UN) }
     mutex.lock(); defer { mutex.unlock() }
+    guard revision == token else { throw failure("The account changed during notification setup") }
     var config = incoming
     config["store"] = directory.path
     config["enabled"] = true
