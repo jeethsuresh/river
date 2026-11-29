@@ -1,0 +1,194 @@
+{
+  "name": "River",
+  "category": "People & conversations",
+  "headline": "A place for every conversation.",
+  "description": "Give your groups a space and your topics a channel. Chat, share posts, follow discussions and call through your Gravitas identity.",
+  "platforms": [
+    "Android",
+    "Web",
+    "Desktop packages in Bazaar"
+  ],
+  "features": [
+    [
+      "Spaces and channels",
+      "Create group spaces with text and drop-in channels, manage membership and keep conversations organized in a shared hierarchy."
+    ],
+    [
+      "Conversations that continue",
+      "Private and group messages support threads, reactions, edits, attachments, drafts, unread positions and earlier-message history."
+    ],
+    [
+      "People you know",
+      "Gravitas contact requests, acceptance, blocking and a canonical direct conversation connect River to the shared contacts system."
+    ],
+    [
+      "Posts and calls",
+      "Publish posts and discussions with comment policies, and join centrally authorized MatrixRTC calls through LiveKit and Coturn."
+    ],
+    [
+      "Device security",
+      "Matrix devices support QR and SAS verification, cross-signing and key recovery, with encrypted local stores on supported platforms."
+    ]
+  ],
+  "connections": [
+    [
+      "Matrix client/server APIs",
+      "A local Matrix device sends messages, threads, reactions, edits and encrypted attachments."
+    ],
+    [
+      "MatrixRTC / LiveKit / Coturn",
+      "Centrally authorized calling, SFU media and relay connectivity."
+    ],
+    [
+      "Gravitas PKCE & delegated APIs",
+      "Identity, spaces, contacts and publishing follow explicit app permissions."
+    ],
+    [
+      "appstore 1.0.0 · push.broadcast",
+      "The Gravitas homeserver submits notification invocations for River recipients through the PCR."
+    ]
+  ],
+  "note": "Some encryption failures can fall back to a clearly labelled, invite-only unencrypted room. The homeserver can read unencrypted content. Notification payloads contain identifiers rather than message text.",
+  "accent": "#a9c6ff",
+  "icon": "river.svg",
+  "live": "https://chat.gravitas.cool",
+  "pcr": "sender-broadcast",
+  "evidence": [
+    "README.md",
+    "docs/NOTIFICATIONS.md",
+    "backend/notifications.go"
+  ],
+  "slug": "river",
+  "repository": "https://github.com/jeethsuresh/river",
+  "canonical": "https://jeethsuresh.github.io/river/",
+  "reviewed_on": "2026-11-29",
+  "source_revision": "338ac84ec9855bb32ca5223b37ee3e2daaf88824",
+  "store_listing": true,
+  "store_url": "https://apps.gravitas.cool/apps/river",
+  "store_label": "View in Bazaar",
+  "icon_file": "product.svg",
+  "related": [
+    {
+      "repo": "appstore",
+      "name": "Bazaar"
+    },
+    {
+      "repo": "office",
+      "name": "Office"
+    },
+    {
+      "repo": "spacetime",
+      "name": "Spacetime"
+    },
+    {
+      "repo": "iam-server",
+      "name": "Gravitas"
+    }
+  ],
+  "notification_spec": {
+    "protocol": "appstore",
+    "version": "1.0.0",
+    "capabilities": [
+      {
+        "id": "push.send",
+        "permissions": [
+          "appstore.push"
+        ],
+        "input": {
+          "type": "object",
+          "properties": {
+            "app": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[a-z][a-z0-9-]{0,63}$"
+            },
+            "device": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "payload": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "app",
+            "device",
+            "payload"
+          ],
+          "additionalProperties": false
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "accepted"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "status"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "id": "push.broadcast",
+        "permissions": [
+          "appstore.push",
+          "appstore.push.broadcast"
+        ],
+        "input": {
+          "type": "object",
+          "properties": {
+            "app": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[a-z][a-z0-9-]{0,63}$"
+            },
+            "payload": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "app",
+            "payload"
+          ],
+          "additionalProperties": false
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "accepted"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "status"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ]
+  }
+}
