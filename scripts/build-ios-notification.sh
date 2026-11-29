@@ -5,8 +5,7 @@ repo="$(cd "$PROJECT_DIR/../.." && pwd)"
 manifest="$repo/client/packages/river_matrix/rust/Cargo.toml"
 export CARGO_TARGET_DIR="$repo/client/build/notification-rust"
 mode=release
-profile=(--release)
-if [[ "$CONFIGURATION" == Debug ]]; then mode=debug; profile=(); fi
+if [[ "$CONFIGURATION" == Debug ]]; then mode=debug; fi
 libraries=()
 for arch in $ARCHS; do
   case "$PLATFORM_NAME:$arch" in
@@ -16,7 +15,10 @@ for arch in $ARCHS; do
     *) echo "Unsupported notification architecture: $PLATFORM_NAME:$arch" >&2; exit 1 ;;
   esac
   rustup target add --toolchain 1.96.0 "$target"
-  cargo +1.96.0 build --locked --manifest-path "$manifest" --target "$target" "${profile[@]}"
+  # macOS ships Bash 3.2, where nounset rejects an empty array expansion.
+  cargo_arguments=(build --locked --manifest-path "$manifest" --target "$target")
+  if [[ "$mode" == release ]]; then cargo_arguments+=(--release); fi
+  cargo +1.96.0 "${cargo_arguments[@]}"
   libraries+=("$CARGO_TARGET_DIR/$target/$mode/libriver_matrix_core.a")
 done
 mkdir -p "$BUILT_PRODUCTS_DIR/NotificationRust"
