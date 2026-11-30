@@ -34,7 +34,10 @@ jobs:
           tags: river-matrix-browser:test
       - name: Build disposable protocol peers and native River client
         run: |
-          docker build -f .matrix-server/Dockerfile.tests -t river-matrix-server:test .matrix-server
+          # Compile the pinned fixture before its server-readiness timer starts.
+          cp .matrix-server/Dockerfile.tests "$RUNNER_TEMP/matrix-server.Dockerfile"
+          printf '\nRUN mix compile\n' >> "$RUNNER_TEMP/matrix-server.Dockerfile"
+          docker build -f "$RUNNER_TEMP/matrix-server.Dockerfile" -t river-matrix-server:test .matrix-server
           docker build -f Dockerfile.matrix-tests -t river-matrix-client:test .
       - name: Verify encrypted federation, QR trust and key recovery
         run: |
