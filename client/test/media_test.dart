@@ -187,6 +187,89 @@ void main() {
     expect(stickerReactionUrl('sticker:javascript:alert(1)'), isNull);
   });
 
+  test('non-image URLs yield to Markdown without claiming a match', () {
+    final syntax = MediaLinkSyntax();
+    for (final source in [
+      'https://host/page',
+      'https://host/page?download=1.',
+      'http://host/a.txt',
+      'https://user:password@host/a.png',
+      'https://host/${'a' * 2048}.png',
+    ]) {
+      final parser = md.InlineParser(source, md.Document());
+      expect(syntax.tryMatch(parser), isFalse, reason: source);
+      expect(
+        parser.pos,
+        0,
+        reason: 'Rejected syntax must leave the cursor alone',
+      );
+    }
+  });
+
+  test('web links remain clickable beside image previews and code', () {
+    final nodes =
+        md.Document(
+          extensionSet: md.ExtensionSet.gitHubFlavored,
+          inlineSyntaxes: [MediaLinkSyntax()],
+        ).parseLines([
+          'Read https://example.org/page and [details](https://example.org/details).',
+          '',
+          'Image: https://host/a.png.,!?;:)',
+          '',
+          '`https://host/code.png`',
+        ]);
+    final html = md.renderToHtml(nodes);
+    expect(html, contains('<a href="https://example.org/page">'));
+    expect(html, contains('<a href="https://example.org/details">details</a>'));
+    expect(
+      html,
+      contains('<img src="https://host/a.png" alt="Image" />.,!?;:)'),
+    );
+    expect(html, contains('<code>https://host/code.png</code>'));
+  });
+
+  test('punctuation-heavy URLs finish without suffix-regex backtracking', () {
+    final syntax = MediaLinkSyntax();
+    final punctuation = '.,!?;:)' * 4000;
+    final source = 'https://host/a.png${punctuation}x';
+    final parser = md.InlineParser(source, md.Document());
+    final watch = Stopwatch()..start();
+    expect(syntax.tryMatch(parser), isFalse);
+    expect(watch.elapsed, lessThan(const Duration(seconds: 1)));
+    expect(parser.pos, 0);
+
+    final image = 'https://host/a.png$punctuation';
+    final nodes = md.Document(
+      inlineSyntaxes: [MediaLinkSyntax()],
+    ).parseLines([image]);
+    expect(
+      md.renderToHtml(nodes),
+      '<p><img src="https://host/a.png" alt="Image" />$punctuation</p>',
+    );
+  });
+
+  testWidgets('restored content with an ordinary web link renders', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: EntryPreview(
+            title: 'Saved post',
+            body: 'Read https://example.org/page before continuing.',
+            metadata: const ['Saved on this device'],
+            open: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Saved post'), findsOneWidget);
+    expect(find.text('Saved on this device'), findsOneWidget);
+    expect(find.textContaining('https://example.org/page'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   test('sticker identity and complex URLs survive Markdown round trips', () {
     const url = 'https://host/a(b).gif?size=1&token=x';
     final nodes = md.Document().parseLines([mediaMarkdown(url, sticker: true)]);

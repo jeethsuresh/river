@@ -5,6 +5,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:river/main.dart';
 import 'package:river/api.dart';
+import 'package:river/content_widgets.dart';
 import 'package:river/matrix_messaging.dart';
 import 'package:river_matrix/river_matrix.dart';
 
@@ -46,6 +47,22 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Continue with Gravitas'), findsOneWidget);
       expect(find.widgetWithText(TextField, 'Username'), findsNothing);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: EntryPreview(
+              title: 'Saved post',
+              body: 'Read https://example.org/page before continuing.',
+              metadata: const ['Restored content'],
+              open: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Saved post'), findsOneWidget);
+      expect(find.text('Restored content'), findsOneWidget);
+      expect(find.textContaining('https://example.org/page'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
       expect(tester.takeException(), isNull);
     },

@@ -1,10 +1,9 @@
 {
   "schemaVersion": 1,
-  "version": "0.16.8",
-  "versionCode": 46,
+  "version": "0.16.9",
+  "versionCode": 47,
   "changes": [
-    "New River conversations open while message history loads.",
-    "Private conversation lists load faster when member details need to sync.",
-    "Private chats can recover from a device verification error using a participant-checked unencrypted route."
+    "Fixed startup freezes when saved messages or posts contain ordinary web links.",
+    "Long links with repeated punctuation no longer stall image preview parsing."
   ]
 }

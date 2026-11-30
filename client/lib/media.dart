@@ -64,11 +64,41 @@ String mediaMarkdown(String url, {bool sticker = false}) {
 /// local paths or arbitrary HTML as media.
 class MediaLinkSyntax extends md.InlineSyntax {
   MediaLinkSyntax() : super(r'https?://[^\s<>]+');
+  static const _trailingPunctuation = {
+    0x2e,
+    0x2c,
+    0x21,
+    0x3f,
+    0x3b,
+    0x3a,
+    0x29,
+  };
+
+  @override
+  bool tryMatch(md.InlineParser parser, [int? startMatchPos]) {
+    final start = startMatchPos ?? parser.pos;
+    if (!parser.source.startsWith('http', start)) return false;
+    final match = pattern.matchAsPrefix(parser.source, start);
+    if (match == null || !onMatch(parser, match)) return false;
+    parser.consume(match.end - match.start);
+    return true;
+  }
+
   @override
   bool onMatch(md.InlineParser parser, Match match) {
     final raw = match[0]!;
-    final url = raw.replaceFirst(RegExp(r'[.,!?;:)]+$'), '');
+    // Walk the suffix once. An unanchored suffix regex can backtrack through
+    // every position in a long punctuation-heavy URL before rejecting it.
+    var end = raw.length;
+    while (end > 0 && _trailingPunctuation.contains(raw.codeUnitAt(end - 1))) {
+      end--;
+    }
+    final url = raw.substring(0, end);
     if (!isImageLink(url)) return false;
+    // InlineSyntax.tryMatch normally claims a regex match even when onMatch
+    // returns false. Reject non-images before flushing text or claiming input,
+    // so Markdown's normal link syntax can consume them instead of looping.
+    parser.writeText();
     parser.addNode(
       md.Element.empty('img')
         ..attributes['src'] = url
