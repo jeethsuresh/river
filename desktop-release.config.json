@@ -2,14 +2,13 @@
   "name": "River",
   "directory": "client",
   "engine": "flutter",
-  "version": "0.16.9",
-  "versionCode": 16009,
+  "version": "0.16.11",
+  "versionCode": 16011,
   "flutterVersion": "3.47.7",
   "flutterRevision": "abaf9c523780a608bd46686fd5e53740a07077f8",
   "defines": [],
   "changes": [
-    "Fixed freezes when messages or posts contain ordinary web links.",
-    "Long links with repeated punctuation no longer stall image preview parsing."
+    "Click an image, GIF, or sticker to view it fullscreen over a dimmed background."
   ],
   "schemaVersion": 1,
   "slug": "river",

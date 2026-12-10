@@ -1,10 +1,8 @@
 {
   "schemaVersion": 1,
-  "version": "0.16.10",
-  "versionCode": 48,
+  "version": "0.16.12",
+  "versionCode": 50,
   "changes": [
-    "iPhone message notifications show message text for both encrypted and unencrypted conversations.",
-    "Encrypted notification previews are decrypted on your device before display. Missing keys or network access keep a generic alert.",
-    "Open River once after updating on iPhone to enable local notification previews."
+    "Tap an image, GIF, or sticker to view it fullscreen over a dimmed background."
   ]
 }

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:mime/mime.dart';
 import 'api.dart';
 import 'attachment_limits.dart';
+import 'image_preview.dart';
 import 'media_widgets.dart';
 
 Future<void> sendMatrixAttachment(
@@ -107,30 +108,29 @@ class _MatrixAttachmentCardState extends State<MatrixAttachmentCard> {
     }
   }
 
+  String? get _filename =>
+      widget.content['filename'] as String? ??
+      widget.content['body'] as String?;
+
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      if (bytes != null && widget.sticker)
-        StickerImage(image: MemoryImage(bytes!))
-      else if (bytes != null && widget.content['msgtype'] == 'm.image')
-        Image.memory(
-          bytes!,
+      if (bytes case final data?
+          when widget.sticker || widget.content['msgtype'] == 'm.image')
+        ImagePreview(
+          image: MemoryImage(data),
+          label: widget.sticker ? 'Sticker' : _filename ?? 'Image',
           height: 240,
-          fit: BoxFit.contain,
-          cacheWidth: 1000,
-          errorBuilder: (_, _, _) => const Text(
-            'This image cannot be displayed. You can save a copy.',
-          ),
+          thumbnail: widget.sticker
+              ? StickerImage(image: MemoryImage(data))
+              : null,
+          errorMessage: 'This image cannot be displayed. You can save a copy.',
         ),
       ListTile(
         contentPadding: EdgeInsets.zero,
         leading: const Icon(Icons.attach_file),
-        title: Text(
-          widget.content['filename'] as String? ??
-              widget.content['body'] as String? ??
-              'Attachment',
-        ),
+        title: Text(_filename ?? 'Attachment'),
         subtitle: Text(
           error ??
               (widget.content['file'] != null
@@ -147,10 +147,7 @@ class _MatrixAttachmentCardState extends State<MatrixAttachmentCard> {
                     : () async {
                         try {
                           await FilePicker.saveFile(
-                            fileName:
-                                widget.content['filename'] as String? ??
-                                widget.content['body'] as String? ??
-                                'attachment',
+                            fileName: _filename ?? 'attachment',
                             bytes: bytes,
                           );
                         } catch (_) {
