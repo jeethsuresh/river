@@ -40,6 +40,8 @@ Future<void> main(List<String> args) async {
         '--ignore-certificate-errors-spki-list=${args[1]}',
       'about:blank',
     ]);
+    int? browserExitCode;
+    unawaited(browser.exitCode.then((code) => browserExitCode = code));
     unawaited(browser.stdout.drain<void>());
     browser.stderr
         .transform(utf8.decoder)
@@ -49,26 +51,42 @@ Future<void> main(List<String> args) async {
           diagnostics.add(line);
           if (diagnostics.length > 20) diagnostics.removeAt(0);
         });
-    final http = HttpClient();
+    const startupTimeout = Duration(seconds: 60);
+    final startup = Stopwatch()..start();
+    final endpoint = Uri.parse('http://127.0.0.1:18793/json/list');
+    final http = HttpClient()..connectionTimeout = const Duration(seconds: 2);
     String? debugger;
-    for (var attempt = 0; attempt < 100; attempt++) {
-      try {
-        final response = await (await http.getUrl(
-          Uri.parse('http://127.0.0.1:18793/json/list'),
-        )).close();
-        final pages =
-            jsonDecode(await response.transform(utf8.decoder).join()) as List;
-        debugger =
-            (pages.firstWhere((p) => p['type'] == 'page')
-                    as Map)['webSocketDebuggerUrl']
-                as String?;
-        if (debugger != null) break;
-      } catch (_) {}
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+    try {
+      while (startup.elapsed < startupTimeout && browserExitCode == null) {
+        try {
+          final request = await http.getUrl(endpoint);
+          final response = await request.close().timeout(
+            startupTimeout - startup.elapsed,
+          );
+          final body = await response
+              .transform(utf8.decoder)
+              .join()
+              .timeout(startupTimeout - startup.elapsed);
+          final pages = jsonDecode(body) as List;
+          debugger =
+              (pages.firstWhere((page) => page['type'] == 'page')
+                      as Map)['webSocketDebuggerUrl']
+                  as String?;
+          if (debugger != null) break;
+        } catch (_) {
+          // The debugger may accept connections before its first page is ready.
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+    } finally {
+      http.close(force: true);
     }
-    http.close(force: true);
     if (debugger == null) {
-      throw StateError('The local Chromium debugger did not start');
+      throw StateError(
+        browserExitCode == null
+            ? 'The local Chromium debugger did not start within 60 seconds'
+            : 'Chromium exited with code $browserExitCode before its debugger started',
+      );
     }
     socket = await WebSocket.connect(debugger);
     subscription = socket.listen((raw) {
