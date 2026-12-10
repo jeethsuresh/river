@@ -336,8 +336,8 @@ async fn federated_round_trip(host: &MatrixCore, joiner: &MatrixCore, room: &Roo
         let media_event = EventId::parse(
             result["event_id"].as_str().context("Missing composer event")?,
         )?;
-        assert_encrypted_wire_event(recipient, room, &media_event, name).await?;
         let received = decrypted_event(recipient, room, &media_event).await?;
+        assert_encrypted_wire_event(recipient, room, &media_event, name).await?;
         assert_eq!(
             recipient.download_attachment(received["content"].to_string()).await?,
             bytes
