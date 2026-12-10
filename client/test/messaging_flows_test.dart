@@ -27,7 +27,7 @@ class FlowTransport extends FakeMatrixTransport {
   bool rosterUnavailable = false, offline = false;
   final historyCacheReads = <String>[];
   int syncs = 0;
-  Completer<void>? syncGate;
+  Completer<void>? syncGate, sendGate;
   final historyGates = <String, Completer<void>>{};
   @override
   Future<Json> sync() async {
@@ -78,6 +78,7 @@ class FlowTransport extends FakeMatrixTransport {
         'content': Map.of(content),
       },
     );
+    if (sendGate case final gate?) await gate.future;
     if (loseSendResponse) {
       loseSendResponse = false;
       throw StateError('Lost send response');
@@ -289,9 +290,43 @@ void main() {
               .onPressed,
           isNotNull,
         );
+        final send = Completer<void>();
+        engine.sendGate = send;
         await tester.tap(find.byKey(const ValueKey('message-send')));
+        await tester.pump();
+        expect(engine.sendAttempts, hasLength(1));
+
+        const next = 'next message';
+        const combined = 'First message$next';
+        tester.testTextInput.updateEditingValue(
+          TextEditingValue(
+            text: combined,
+            selection: TextSelection.collapsed(offset: combined.length),
+            composing: TextRange(start: 13, end: combined.length),
+          ),
+        );
+        await tester.pump();
+        send.complete();
         await tester.pumpAndSettle();
+
         expect(engine.sentEvents, hasLength(1));
+        expect(
+          engine.sentEvents.values.single['content']['body'],
+          'First message',
+        );
+        final editor = tester.widget<TextField>(find.byType(TextField).last);
+        expect(
+          editor.controller!.value,
+          TextEditingValue(
+            text: next,
+            selection: TextSelection.collapsed(offset: next.length),
+            composing: TextRange(start: 0, end: next.length),
+          ),
+        );
+        expect(
+          await api.draft('!direct:example.org'),
+          containsPair('text', next),
+        );
         expect(find.textContaining('Your draft is kept.'), findsNothing);
         expect(api.cacheError, isNull);
         await tester.pumpWidget(const SizedBox());

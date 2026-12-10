@@ -173,9 +173,11 @@ class _RichComposerState extends State<RichComposer> {
       if (state != null) {
         await state.pasteText(SelectionChangedCause.toolbar);
       } else {
-        final data = await Clipboard.getData(Clipboard.kTextPlain);
-        if (mounted && widget.enabled && focus.hasFocus && data?.text != null) {
-          replaceSelection(data!.text!);
+        if (focus.context case final context? when focus.hasFocus) {
+          Actions.maybeInvoke(
+            context,
+            const PasteTextIntent(SelectionChangedCause.keyboard),
+          );
         }
       }
     },
@@ -409,7 +411,10 @@ class _RichComposerState extends State<RichComposer> {
                                     buttonItems: updated,
                                   );
                                 }
-                              : null,
+                              : (context, state) =>
+                                    AdaptiveTextSelectionToolbar.editableText(
+                                      editableTextState: state,
+                                    ),
                         ),
                       ),
                     ),

@@ -42,10 +42,18 @@ internal object SharedFiles {
     fun fromClipboard(context: Context): List<Uri> {
         val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip ?: return emptyList()
         require(clip.itemCount <= maxFiles) { "Choose up to eight files." }
-        return (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }.distinct()
+        return (0 until clip.itemCount).mapNotNull { i ->
+            val item = clip.getItemAt(i)
+            item.uri?.takeIf { it.scheme == ContentResolver.SCHEME_CONTENT &&
+                item.text == null && item.htmlText == null }
+        }.distinct()
     }
 
     fun read(context: Context, uris: List<Uri>, result: MethodChannel.Result) {
+        if (uris.isEmpty()) {
+            result.success(emptyList<Any>())
+            return
+        }
         io.execute {
             try {
                 require(uris.size <= maxFiles) { "Choose up to eight files." }

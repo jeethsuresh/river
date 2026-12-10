@@ -9,7 +9,8 @@
   "defines": [],
   "changes": [
     "The composer formats Markdown as you type and keeps the attachment menu beside the draft.",
-    "Paste images and files from the clipboard into chats, discussions and posts."
+    "Paste images and files from the clipboard into chats, discussions and posts.",
+    "Copy and paste draft text and keep typing the next message while the previous one sends."
   ],
   "schemaVersion": 1,
   "slug": "river",

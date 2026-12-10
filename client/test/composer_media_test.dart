@@ -99,6 +99,93 @@ void main() {
     },
   );
 
+  testWidgets('the text menu copies and pastes Markdown without attachments', (
+    tester,
+  ) async {
+    String? clipboard;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        clipboard = (call.arguments as Map)['text'] as String;
+      } else if (call.method == 'Clipboard.getData') {
+        return {'text': clipboard};
+      } else if (call.method == 'Clipboard.hasStrings') {
+        return {'value': clipboard?.isNotEmpty == true};
+      }
+      return null;
+    });
+    final draft = TextEditingController(text: '**copy**');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: RichComposer(controller: draft)),
+      ),
+    );
+    final field = find.byType(EditableText);
+    await tester.showKeyboard(field);
+    final state = tester.state<EditableTextState>(field);
+    final editor = tester.widget<EditableText>(field).controller;
+    editor.value = const TextEditingValue(
+      text: '**copy**',
+      selection: TextSelection(baseOffset: 0, extentOffset: 8),
+    );
+    expect(state.showToolbar(), isTrue);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Copy'));
+    await tester.pumpAndSettle();
+    expect(clipboard, '**copy**');
+
+    editor.value = const TextEditingValue(
+      text: 'New: ',
+      selection: TextSelection.collapsed(offset: 5),
+    );
+    expect(state.showToolbar(), isTrue);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Paste'));
+    await tester.pumpAndSettle();
+    expect(draft.text, 'New: **copy**');
+    await tester.pumpWidget(const SizedBox());
+    draft.dispose();
+  }, variant: const TargetPlatformVariant({TargetPlatform.android}));
+
+  testWidgets(
+    'keyboard paste uses the normal text field when no files are copied',
+    (tester) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('pasteboard'),
+        (call) async => call.method == 'files' ? <String>[] : null,
+      );
+      messenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async =>
+            call.method == 'Clipboard.getData' ? {'text': '**text**'} : null,
+      );
+      final draft = TextEditingController();
+      final files = AttachmentDraft();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: RichComposer(controller: draft, attachments: files),
+          ),
+        ),
+      );
+      final field = find.byType(TextField);
+      await tester.enterText(field, 'Before Replace');
+      tester.widget<TextField>(field).controller!.selection =
+          const TextSelection(baseOffset: 7, extentOffset: 14);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      expect(draft.text, 'Before **text**');
+      expect(files.isNotEmpty, isFalse);
+      await tester.pumpWidget(const SizedBox());
+      files.dispose();
+      draft.dispose();
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.linux}),
+  );
+
   testWidgets('keyboard stickers stage in the composer with no text mutation', (
     tester,
   ) async {
