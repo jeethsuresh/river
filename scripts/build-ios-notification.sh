@@ -6,6 +6,7 @@ manifest="$repo/client/packages/river_matrix/rust/Cargo.toml"
 export CARGO_TARGET_DIR="$repo/client/build/notification-rust"
 mode=release
 if [[ "$CONFIGURATION" == Debug ]]; then mode=debug; fi
+installed_targets=$(rustup target list --installed --toolchain 1.96.0)
 libraries=()
 for arch in $ARCHS; do
   case "$PLATFORM_NAME:$arch" in
@@ -14,7 +15,12 @@ for arch in $ARCHS; do
     iphonesimulator:x86_64) target=x86_64-apple-ios ;;
     *) echo "Unsupported notification architecture: $PLATFORM_NAME:$arch" >&2; exit 1 ;;
   esac
-  rustup target add --toolchain 1.96.0 "$target"
+  # Xcode builds the Matrix pod in parallel. Install targets before the build
+  # so both processes can read the same toolchain without modifying it.
+  if ! grep -Fxq "$target" <<< "$installed_targets"; then
+    echo "Before building River, run: rustup target add --toolchain 1.96.0 $target" >&2
+    exit 1
+  fi
   # macOS ships Bash 3.2, where nounset rejects an empty array expansion.
   cargo_arguments=(build --locked --manifest-path "$manifest" --target "$target")
   if [[ "$mode" == release ]]; then cargo_arguments+=(--release); fi

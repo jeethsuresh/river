@@ -25,6 +25,7 @@ jobs:
           git -C "$RUNNER_TEMP/flutter" checkout --detach abaf9c523780a608bd46686fd5e53740a07077f8
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
           bash scripts/matrix-toolchain.sh
+          rustup target add --toolchain 1.96.0 aarch64-apple-ios-sim x86_64-apple-ios
       - name: Build the actual app with its embedded notification extension
         working-directory: client
         run: |

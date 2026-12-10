@@ -81,3 +81,11 @@ The `iOS notification previews` workflow builds the actual app and embedded
 extension on every PR and runs simulator tests for replacement content, payload
 validation, logout during decryption, failures and expiration. Matrix protocol
 interop checks exercise actual encrypted event fetches and room-key sync.
+
+For local iOS builds, install the Rust targets before building in Flutter or
+Xcode. The app and extension build in parallel and use the same Rust toolchain.
+
+```bash
+bash scripts/matrix-toolchain.sh
+rustup target add --toolchain 1.96.0 aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+```
