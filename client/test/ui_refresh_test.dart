@@ -513,39 +513,33 @@ void main() {
       app.dispose();
     },
   );
-  testWidgets(
-    'composer has one ordered toolbar row without Write or a formatting gate',
-    (tester) async {
-      final draft = TextEditingController();
-      await tester.binding.setSurfaceSize(const Size(1600, 900));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: RichComposer(controller: draft, onAttach: () {}),
-          ),
+  testWidgets('composer puts the attachment action beside the editor', (
+    tester,
+  ) async {
+    final draft = TextEditingController();
+    await tester.binding.setSurfaceSize(const Size(1600, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RichComposer(controller: draft, onAttach: () {}),
         ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('Write'), findsNothing);
-      expect(find.byTooltip('Formatting tools'), findsNothing);
-      final centers = [
-        find.byTooltip('Bold'),
-        find.byTooltip('Attach files'),
-        find.byTooltip('Insert image or GIF'),
-        find.text('Markdown'),
-        find.text('Preview'),
-      ].map(tester.getCenter).toList();
-      for (var i = 1; i < centers.length; i++) {
-        expect(centers[i].dy, centers[0].dy);
-        expect(centers[i].dx, greaterThan(centers[i - 1].dx));
-      }
-      expect(find.text('|'), findsNWidgets(2));
-      await tester.pumpWidget(const SizedBox());
-      await tester.pump(const Duration(milliseconds: 600));
-      draft.dispose();
-    },
-  );
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Write'), findsNothing);
+    expect(find.byTooltip('Formatting tools'), findsNothing);
+    expect(find.byTooltip('Bold'), findsNothing);
+    expect(find.text('Markdown'), findsNothing);
+    expect(find.text('Preview'), findsNothing);
+    expect(
+      tester.getCenter(find.byTooltip('Attach files')).dx,
+      greaterThan(tester.getCenter(find.byType(TextField)).dx),
+    );
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(milliseconds: 600));
+    draft.dispose();
+  });
   testWidgets('search expands beside Home and sign out is inside Settings', (
     tester,
   ) async {

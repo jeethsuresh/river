@@ -1,6 +1,5 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_quill/flutter_quill.dart' as q;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:http/http.dart' as http;
@@ -131,8 +130,6 @@ void productionJourneyScenarios() {
         await tester.pumpWidget(
           MaterialApp(
             key: rootKey,
-            localizationsDelegates:
-                q.FlutterQuillLocalizations.localizationsDelegates,
             theme: ThemeData(useMaterial3: true),
             home: AnimatedBuilder(
               animation: Listenable.merge([a, b, c]),
@@ -163,9 +160,6 @@ void productionJourneyScenarios() {
 
       Future<void> source(String text) async {
         final composer = find.byType(RichComposer).last;
-        await tap(
-          find.descendant(of: composer, matching: find.text('Markdown')),
-        );
         await tester.enterText(
           find.descendant(of: composer, matching: find.byType(TextField)).first,
           text,
@@ -577,15 +571,7 @@ void productionJourneyScenarios() {
           find.widgetWithText(TextFormField, 'Title'),
           '$runtime original post',
         );
-        final editor = tester
-            .widget<q.QuillEditor>(find.byType(q.QuillEditor))
-            .controller;
-        editor.replaceText(
-          0,
-          0,
-          'Visual $runtime post body',
-          const TextSelection.collapsed(offset: 0),
-        );
+        await source('**Formatted $runtime post body**');
         await tap(find.text('Post'));
         await until(
           () => find.byType(EntryEditor).evaluate().isEmpty,
@@ -605,7 +591,6 @@ void productionJourneyScenarios() {
           '$runtime edited post',
         );
         await source('**Edited $runtime post body**');
-        await tap(find.text('Preview'));
         await tap(find.text('Save changes'));
         await until(
           () => find.byType(EntryEditor).evaluate().isEmpty,

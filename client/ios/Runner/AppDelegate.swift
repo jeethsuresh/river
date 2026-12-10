@@ -35,6 +35,13 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
   ) -> Bool {
     GeneratedPluginRegistrant.register(with: self)
     if let controller = window?.rootViewController as? FlutterViewController {
+      let sharedFiles = FlutterMethodChannel(
+        name: "cool.gravitas.river/shared-files", binaryMessenger: controller.binaryMessenger
+      )
+      sharedFiles.setMethodCallHandler { call, result in
+        guard call.method == "paste" else { result(FlutterMethodNotImplemented); return }
+        Self.pasteFiles(result)
+      }
       let channel = FlutterMethodChannel(name: "cool.gravitas/apns", binaryMessenger: controller.binaryMessenger)
       push = channel
       channel.setMethodCallHandler { [weak self] call, result in
@@ -61,6 +68,44 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
     }
     UNUserNotificationCenter.current().delegate = self
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  private static func pasteFiles(_ result: @escaping FlutterResult) {
+    let urls = (UIPasteboard.general.urls ?? []).filter(\.isFileURL)
+    guard !urls.isEmpty else { result([]); return }
+    DispatchQueue.global(qos: .userInitiated).async {
+      var files: [[String: Any]] = []
+      var remaining = 32 * 1024 * 1024
+      do {
+        guard urls.count <= 8 else { throw CocoaError(.fileReadTooLarge) }
+        for url in urls {
+          let scoped = url.startAccessingSecurityScopedResource()
+          defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+          let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+          guard values.isRegularFile == true, values.isSymbolicLink != true else {
+            throw CocoaError(.fileReadUnsupportedScheme)
+          }
+          let handle = try FileHandle(forReadingFrom: url)
+          defer { try? handle.close() }
+          guard let bytes = try handle.read(upToCount: remaining + 1),
+                !bytes.isEmpty, bytes.count <= remaining else {
+            throw CocoaError(.fileReadTooLarge)
+          }
+          remaining -= bytes.count
+          files.append(["name": url.lastPathComponent, "bytes": FlutterStandardTypedData(bytes: bytes)])
+        }
+        let pasted = files
+        DispatchQueue.main.async { result(pasted) }
+      } catch {
+        DispatchQueue.main.async {
+          result(FlutterError(
+            code: "clipboard",
+            message: "River could not open the clipboard files. Choose readable files totaling up to 32 MiB.",
+            details: nil
+          ))
+        }
+      }
+    }
   }
 
   override func applicationDidBecomeActive(_ application: UIApplication) {

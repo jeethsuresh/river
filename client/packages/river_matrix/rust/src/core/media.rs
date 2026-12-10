@@ -11,11 +11,44 @@ use matrix_sdk::{
         serde::Base64,
     },
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::connection::{ENCRYPTION_UNAVAILABLE, MatrixCore, encryption_unavailable, sdk_error};
 
 impl MatrixCore {
+    pub(crate) async fn composer_upload(&self, data: &Value) -> Result<String> {
+        self.active()?;
+        let encoded = data["bytes"].as_str().context("Missing attachment bytes")?;
+        const MAX_BYTES: usize = 32 * 1024 * 1024;
+        ensure!(encoded.len() <= MAX_BYTES.div_ceil(3) * 4, "Attachment too large");
+        let decoded: Base64 = Base64::parse(encoded)?;
+        let bytes = decoded.into_inner();
+        ensure!(
+            !bytes.is_empty() && bytes.len() <= MAX_BYTES,
+            "Invalid attachment size"
+        );
+        let mime: mime::Mime = data["mime"].as_str().context("Missing MIME type")?.parse()?;
+        let result = if data["encrypted"].as_bool() == Some(false) {
+            ensure!(mime.type_() == mime::IMAGE, "Only sticker reactions use public uploads");
+            let uri = self
+                .client
+                .media()
+                .upload(&mime, bytes, None)
+                .await
+                .map_err(sdk_error)?;
+            json!({"url": uri.content_uri})
+        } else {
+            let file = self
+                .client
+                .upload_encrypted_file(&mut bytes.as_slice())
+                .await
+                .map_err(sdk_error)?;
+            json!({"file": file})
+        };
+        self.active()?;
+        Ok(result.to_string())
+    }
+
     pub async fn send_attachment(
         &self,
         room: String,

@@ -266,8 +266,6 @@ void main() {
           tester.widget<RichComposer>(find.byType(RichComposer)).onAttach,
           isNull,
         );
-        await tester.ensureVisible(find.text('Markdown'));
-        await tester.tap(find.text('Markdown'));
         await tester.pumpAndSettle();
         await tester.enterText(find.byType(TextField).last, 'First message');
         tester.view.viewInsets = const FakeViewPadding(bottom: 300);
@@ -387,8 +385,6 @@ void main() {
         sync.complete();
         await tester.pumpAndSettle();
         expect(engine.actions.any((a) => a['action'] == 'encrypt'), true);
-        await tester.ensureVisible(find.text('Markdown'));
-        await tester.tap(find.text('Markdown'));
         await tester.pumpAndSettle();
         await tester.enterText(
           find.byType(TextField).last,

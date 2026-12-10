@@ -6,8 +6,8 @@ import 'package:flutter/material.dart';
 
 import 'api.dart';
 import 'rich_composer.dart';
+import 'composer_attachments.dart';
 import 'content_widgets.dart';
-import 'matrix_attachment_widgets.dart';
 
 class CallChatScreen extends StatefulWidget {
   const CallChatScreen({super.key, required this.api, required this.room});
@@ -20,6 +20,7 @@ class CallChatScreen extends StatefulWidget {
 class _CallChatScreenState extends State<CallChatScreen> {
   final events = <Json>[];
   final draft = TextEditingController();
+  final files = AttachmentDraft();
   StreamSubscription<void>? changes;
   String? cursor, error, payload;
   String txn = transactionId();
@@ -39,6 +40,7 @@ class _CallChatScreenState extends State<CallChatScreen> {
       setState(() {
         if (!allowed) {
           events.clear();
+          files.clear();
         }
       });
     }
@@ -49,6 +51,7 @@ class _CallChatScreenState extends State<CallChatScreen> {
     changes?.cancel();
     widget.api.calls.removeListener(callChanged);
     draft.dispose();
+    files.dispose();
     super.dispose();
   }
 
@@ -92,7 +95,9 @@ class _CallChatScreenState extends State<CallChatScreen> {
   }
 
   Future<void> send() async {
-    if (sending || !allowed || draft.text.trim().isEmpty) {
+    if (sending ||
+        !allowed ||
+        (draft.text.trim().isEmpty && !files.isNotEmpty)) {
       return;
     }
     final body = draft.text.trim();
@@ -104,35 +109,24 @@ class _CallChatScreenState extends State<CallChatScreen> {
     }
     setState(() => sending = true);
     try {
-      await widget.api.send(widget.room, 'm.room.message', c, txn);
+      final account = widget.api.accountKey;
+      bool current() => mounted && allowed && account == widget.api.accountKey;
+      if (files.isNotEmpty) {
+        await widget.api.sendComposerFiles(
+          widget.room,
+          files,
+          current: current,
+        );
+      }
+      if (!current()) return;
+      if (body.isNotEmpty) {
+        await widget.api.send(widget.room, 'm.room.message', c, txn);
+      }
       if (!mounted) return;
       if (draft.text.trim() == body) draft.clear();
       await load();
     } catch (e) {
       if (mounted) setState(() => error = '$e · Your draft is kept.');
-    } finally {
-      if (mounted) setState(() => sending = false);
-    }
-  }
-
-  Future<void> pick() async {
-    if (sending || !allowed || !widget.api.matrixConnected) return;
-    final account = widget.api.accountKey;
-    setState(() => sending = true);
-    try {
-      if (widget.api.matrixRoom(widget.room) == null) {
-        await widget.api.refresh();
-      }
-      if (!mounted || !allowed || account != widget.api.accountKey) return;
-      await sendMatrixAttachment(
-        context,
-        widget.api,
-        widget.room,
-        canSend: () => mounted && allowed && account == widget.api.accountKey,
-      );
-      await load();
-    } catch (e) {
-      if (mounted) setState(() => error = '$e');
     } finally {
       if (mounted) setState(() => sending = false);
     }
@@ -207,9 +201,9 @@ class _CallChatScreenState extends State<CallChatScreen> {
                             child: RichComposer(
                               controller: draft,
                               label: 'Message callers',
-                              onAttach: sending || !widget.api.matrixConnected
-                                  ? null
-                                  : pick,
+                              attachments: files,
+                              mediaEnabled: widget.api.matrixConnected,
+                              enabled: !sending,
                               onSubmit: sending ? null : send,
                             ),
                           ),

@@ -15,6 +15,7 @@ import 'ios_push.dart';
 import 'calls.dart';
 import 'media.dart' show LinkedImageCache;
 import 'attachment_limits.dart';
+import 'composer_attachments.dart';
 import 'cache_io.dart'
     if (dart.library.js_interop) 'cache_web.dart'
     as media_store;
@@ -2673,6 +2674,84 @@ class RiverApi extends ChangeNotifier {
       'river_room_id': wire,
       'river_encrypted': result['river_encrypted'] ?? wireEncrypted(wire),
     };
+  }
+
+  Future<Json> uploadComposerFile(
+    ComposerFile file, {
+    required bool encrypted,
+  }) async {
+    requireNetwork();
+    checkAttachmentSize(file.bytes.length);
+    if (!matrixConnected) throw StateError('Connect Matrix messaging first.');
+    final account = accountKey, engine = matrix.transport;
+    final source = await engine.action({
+      'action': 'composer_upload',
+      'bytes': base64Encode(file.bytes),
+      'mime': file.mime,
+      'encrypted': encrypted,
+    });
+    if (account != accountKey ||
+        !matrixConnected ||
+        matrix.transport != engine) {
+      throw ApiException(409, 'session_changed');
+    }
+    if (encrypted
+        ? mxcUri((source['file'] as Json?)?['url']) == null
+        : mxcUri(source['url']) == null) {
+      throw StateError('The media server did not acknowledge the upload.');
+    }
+    return {
+      'body': file.name,
+      'msgtype': switch (file.mime.split('/').first) {
+        'image' => 'm.image',
+        'audio' => 'm.audio',
+        'video' => 'm.video',
+        _ => 'm.file',
+      },
+      'info': {'mimetype': file.mime, 'size': file.bytes.length},
+      ...source,
+    };
+  }
+
+  Future<bool> sendComposerFiles(
+    String room,
+    AttachmentDraft draft, {
+    String? eventRoom,
+    Json? relation,
+    required bool Function() current,
+  }) async {
+    final account = accountKey;
+    final wire = eventRoom == null
+        ? messageWire(room)
+        : _eventWire(room, eventRoom);
+    if (wire == null || !matrixConnected) {
+      throw StateError('Connect Matrix messaging first.');
+    }
+    bool valid() =>
+        current() &&
+        account == accountKey &&
+        wire ==
+            (eventRoom == null
+                ? messageWire(room)
+                : _eventWire(room, eventRoom));
+    var sentUnencrypted = false;
+    for (final file in draft.files) {
+      if (!valid()) throw StateError('The destination or send mode changed.');
+      final content = await draft.upload(this, file);
+      if (!valid()) throw StateError('The destination or send mode changed.');
+      final result = await send(
+        room,
+        file.sticker ? 'm.sticker' : 'm.room.message',
+        {...content, if (relation != null) 'm.relates_to': relation},
+        file.transaction,
+        expectedWire: wire,
+        eventRoom: eventRoom,
+      );
+      if (account != accountKey) throw ApiException(409, 'session_changed');
+      sentUnencrypted |= result['river_encrypted'] == false;
+      draft.remove(file);
+    }
+    return sentUnencrypted;
   }
 
   Future<bool> sendMatrixFile(

@@ -569,6 +569,7 @@ impl MatrixCore {
             data[key].as_str().with_context(|| format!("Missing {key}"))
         };
         match text("action")? {
+            "composer_upload" => return self.composer_upload(&data).await,
             "avatar" => return self.avatar(text("url")?).await,
             "notification" => return self.notification(text("room")?, text("event")?).await,
             "local_read" => return self.local_data(&data, false).await,
