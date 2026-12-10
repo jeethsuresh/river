@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "version": "0.16.10",
-  "versionCode": 48,
+  "version": "0.16.11",
+  "versionCode": 49,
   "changes": [
     "Type Markdown directly in the composer and see formatting as you type.",
     "Paste photos, audio, videos and files into drafts, or use the Android share sheet to choose a River chat, community, discussion or post.",

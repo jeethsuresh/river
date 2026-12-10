@@ -68,5 +68,7 @@
 	<string>River uses your camera when you turn on video during a call.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>River lets you choose photos to share in a conversation.</string>
+	<key>RiverKeychainGroup</key>
+	<string>$(AppIdentifierPrefix)cool.gravitas.river</string>
 </dict>
 </plist>

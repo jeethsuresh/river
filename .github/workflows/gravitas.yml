@@ -91,7 +91,7 @@ jobs:
         run: python3 scripts/matrix-platform-smoke.py '${{ matrix.platform }}'
   android:
     runs-on: gravitas-linux
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Install pinned Flutter SDK
@@ -117,6 +117,8 @@ jobs:
       - name: Build shared Android client
         working-directory: client
         env:
+          # Omit Rust debug symbols to shorten compilation for emulator checks.
+          CARGO_PROFILE_DEV_DEBUG: '0'
           FLUTTER_SUPPRESS_ANALYTICS: 'true'
           SCCACHE_GHA_ENABLED: 'true'
           SCCACHE_GHA_RW_MODE: ${{ github.event_name == 'pull_request' && 'READ_ONLY' || 'READ_WRITE' }}

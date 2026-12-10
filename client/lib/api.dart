@@ -1769,6 +1769,7 @@ class RiverApi extends ChangeNotifier {
     try {
       await _matrix?.disconnect(logout: true);
     } catch (_) {}
+    await IOSPush.clearMatrix();
     if (kIsWeb) {
       await request('/auth/logout', method: 'POST');
     } else {

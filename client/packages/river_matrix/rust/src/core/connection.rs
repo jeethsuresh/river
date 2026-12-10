@@ -55,8 +55,10 @@ use matrix_sdk::{
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-#[cfg(not(test))]
+#[cfg(all(not(test), not(target_os = "ios")))]
 const POLL_TIMEOUT: Duration = Duration::from_secs(20);
+#[cfg(all(not(test), target_os = "ios"))]
+const POLL_TIMEOUT: Duration = Duration::from_secs(1);
 #[cfg(test)]
 const POLL_TIMEOUT: Duration = Duration::from_millis(10);
 
@@ -64,6 +66,8 @@ const POLL_TIMEOUT: Duration = Duration::from_millis(10);
 /// SDK store. This object and its session are never sent to River's Go relay.
 pub struct MatrixCore {
     pub(crate) client: Client,
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) ios_store: Option<String>,
     pub(crate) local_key: Option<zeroize::Zeroizing<String>>,
     pub(crate) own_user: OwnedUserId,
     sliding: Mutex<Option<SlidingSync>>,
@@ -109,7 +113,7 @@ impl MatrixCore {
         #[cfg(not(target_family = "wasm"))]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let builder = Client::builder()
-            .homeserver_url(homeserver)
+            .homeserver_url(homeserver.clone())
             .with_encryption_settings(matrix_sdk::encryption::EncryptionSettings {
                 backup_download_strategy:
                     matrix_sdk::encryption::BackupDownloadStrategy::AfterDecryptionFailure,
@@ -122,6 +126,15 @@ impl MatrixCore {
                     holder.clone(),
                 ),
             );
+        // The integration fixture has a private CA. This branch is absent
+        // from production binaries and accepts only its fixed test hostname.
+        #[cfg(test)]
+        let builder = if homeserver == "https://native.test:8448" {
+            let ca = std::fs::read(std::env::var("MATRIX_TEST_CA")?)?;
+            builder.add_root_certificates(vec![matrix_sdk::reqwest::Certificate::from_pem(&ca)?])
+        } else {
+            builder
+        };
         #[cfg(not(target_family = "wasm"))]
         let builder = builder
             .user_agent("River/Matrix")
@@ -129,6 +142,23 @@ impl MatrixCore {
         #[cfg(target_family = "wasm")]
         let builder = builder.indexeddb_store(&store, Some(&store_key));
         let client = builder.build().await.map_err(sdk_error)?;
+        #[cfg(any(target_os = "ios", test))]
+        let ios_shared = crate::ios::configuration(&store)?.is_some();
+        #[cfg(any(target_os = "ios", test))]
+        if ios_shared {
+            let saved_store = store.clone();
+            client.set_session_callbacks(
+                Box::new(|_| Err("Use the serialized River session".into())),
+                Box::new(move |client| {
+                    let session = client
+                        .matrix_auth()
+                        .session()
+                        .ok_or("Missing Matrix session")?;
+                    crate::ios::save(&saved_store, &serde_json::to_string(&session)?)?;
+                    Ok(())
+                }),
+            )?;
+        }
         if let Some(session) = session {
             client
                 .matrix_auth()
@@ -136,7 +166,18 @@ impl MatrixCore {
                 .await
                 .map_err(sdk_error)?;
         }
+        #[cfg(any(target_os = "ios", test))]
+        if ios_shared {
+            client
+                .encryption()
+                .wait_for_e2ee_initialization_tasks()
+                .await;
+        }
         let mut core = Self::from_client(client, own_user, holder);
+        #[cfg(any(target_os = "ios", test))]
+        {
+            core.ios_store = ios_shared.then_some(store);
+        }
         core.local_key = Some(zeroize::Zeroizing::new(store_key));
         Ok(core)
     }
@@ -169,6 +210,8 @@ impl MatrixCore {
         });
         Self {
             client,
+            #[cfg(any(target_os = "ios", test))]
+            ios_store: None,
             local_key: None,
             own_user,
             verification_flows,
@@ -211,7 +254,12 @@ impl MatrixCore {
             let _ = self.client.matrix_auth().logout().await;
             bail!("The Matrix account differs from the signed-in River account");
         }
-        self.credentials().await
+        let credentials = self.credentials().await?;
+        #[cfg(any(target_os = "ios", test))]
+        if let Some(store) = &self.ios_store {
+            crate::ios::save(store, &credentials)?;
+        }
+        Ok(credentials)
     }
 
     pub async fn credentials(&self) -> Result<String> {
