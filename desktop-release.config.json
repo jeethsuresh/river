@@ -2,15 +2,14 @@
   "name": "River",
   "directory": "client",
   "engine": "flutter",
-  "version": "0.16.8",
-  "versionCode": 16008,
+  "version": "0.16.9",
+  "versionCode": 16009,
   "flutterVersion": "3.47.7",
   "flutterRevision": "abaf9c523780a608bd46686fd5e53740a07077f8",
   "defines": [],
   "changes": [
-    "New River conversations open while message history loads.",
-    "Private conversation lists load faster when member details need to sync.",
-    "Private chats can recover from a device verification error using a participant-checked unencrypted route."
+    "Fixed freezes when messages or posts contain ordinary web links.",
+    "Long links with repeated punctuation no longer stall image preview parsing."
   ],
   "schemaVersion": 1,
   "slug": "river",

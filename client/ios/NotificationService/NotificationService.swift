@@ -40,7 +40,8 @@ final class NotificationService: UNNotificationServiceExtension {
           let config = readSession(), config["enabled"] as? Bool == true, config["subject"] as? String == subject,
           let store = config["store"] as? String,
           let generation = config["generation"] as? String,
-          let bytes = try? JSONSerialization.data(withJSONObject: ["store": store, "subject": subject, "room_id": room, "event_id": event]),
+          let bytes = try? JSONSerialization.data(withJSONObject: ["store": store, "subject": subject,
+            "generation": generation, "room_id": room, "event_id": event]),
           let ticket = String(data: bytes, encoding: .utf8) else { finish(content); return }
     NotificationSession.installCallbacks()
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "version": "0.16.9",
-  "versionCode": 47,
+  "version": "0.16.10",
+  "versionCode": 48,
   "changes": [
     "iPhone message notifications show message text for both encrypted and unencrypted conversations.",
     "Encrypted notification previews are decrypted on your device before display. Missing keys or network access keep a generic alert.",

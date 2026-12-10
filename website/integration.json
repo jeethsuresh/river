@@ -1,0 +1,38 @@
+{
+  "name": "River",
+  "slug": "river",
+  "repository": "https://github.com/jeethsuresh/river",
+  "canonical": "https://jeethsuresh.github.io/river/",
+  "reviewed_on": "2026-11-29",
+  "source_revision": "338ac84ec9855bb32ca5223b37ee3e2daaf88824",
+  "pcr_role": "sender-broadcast",
+  "provided_protocols": [],
+  "consumed_protocols": [
+    {
+      "protocol": "appstore",
+      "version": "1.0.0",
+      "capabilities": [
+        "push.broadcast"
+      ]
+    }
+  ],
+  "registry_api_version": null,
+  "interfaces": [
+    [
+      "Matrix client/server APIs",
+      "A local Matrix device sends messages, threads, reactions, edits and encrypted attachments."
+    ],
+    [
+      "MatrixRTC / LiveKit / Coturn",
+      "Centrally authorized calling, SFU media and relay connectivity."
+    ],
+    [
+      "Gravitas PKCE & delegated APIs",
+      "Identity, spaces, contacts and publishing follow explicit app permissions."
+    ],
+    [
+      "appstore 1.0.0 · push.broadcast",
+      "The Gravitas homeserver submits notification invocations for River recipients through the PCR."
+    ]
+  ]
+}

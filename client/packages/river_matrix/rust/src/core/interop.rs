@@ -1040,7 +1040,7 @@ async fn encrypted_notification_previews(first: &MatrixCore) -> Result<()> {
     // Do not sync the recipient: the notification operation must fetch its
     // to-device room key itself using the ordinary shared SDK sync.
     peer.close(false).await?;
-    let ticket = json!({"subject":"notification-recipient","store":store,
+    let ticket = json!({"subject":"notification-recipient","store":store,"generation":"fixture-login",
         "room_id":room.room_id(),"event_id":event});
     // Open the device from persistent storage as the real notification bridge
     // does. Fetch the to-device keys while the foreground client is closed.
@@ -1088,7 +1088,7 @@ async fn encrypted_notification_previews(first: &MatrixCore) -> Result<()> {
             .await?,
     )?;
     peer.close(false).await?;
-    let ticket = json!({"subject":"notification-recipient","store":store,
+    let ticket = json!({"subject":"notification-recipient","store":store,"generation":"fixture-login",
         "room_id":plain.room_id(),"event_id":sent["event_id"]});
     let result = crate::ios::notification(&ticket).await?;
     assert_eq!(result["body"], "Hello without encryption");

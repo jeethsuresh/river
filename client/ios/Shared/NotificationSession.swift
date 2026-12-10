@@ -32,12 +32,25 @@ enum NotificationSession {
           let data = item as? Data else { return nil }
     return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
   }
-  private static func write(_ config: [String: Any]) throws {
+  private static func withWriteLock<T>(_ action: () throws -> T) throws -> T {
+    guard let root = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else {
+      throw failure("Notification storage is unavailable")
+    }
+    // The app and extension have separate mutexes. Serialize only the Keychain
+    // update, so logging out can disable previews during a network request.
+    let path = root.appendingPathComponent("notification-session.lock").path
+    let descriptor = Darwin.open(path, O_RDWR | O_CREAT, S_IRUSR | S_IWUSR)
+    guard descriptor >= 0 else { throw failure("Notification storage is unavailable") }
+    defer { Darwin.close(descriptor) }
+    guard flock(descriptor, LOCK_EX) == 0 else { throw failure("Notification storage is busy") }
+    return try action()
+  }
+  private static func write(_ config: [String: Any], create: Bool = false) throws {
     let data = try JSONSerialization.data(withJSONObject: config)
     let values: [String: Any] = [kSecValueData as String: data,
       kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
     var status = SecItemUpdate(query as CFDictionary, values as CFDictionary)
-    if status == errSecItemNotFound {
+    if status == errSecItemNotFound && create {
       status = SecItemAdd(query.merging(values) { _, next in next } as CFDictionary, nil)
     }
     guard status == errSecSuccess else { throw failure("Unable to save the notification device") }
@@ -45,14 +58,20 @@ enum NotificationSession {
   static func deactivate() {
     mutex.lock(); defer { mutex.unlock() }
     revision = UUID().uuidString
-    guard var config = read() else { return }
-    config["enabled"] = false
-    do { try write(config) } catch { SecItemDelete(query as CFDictionary) }
+    do {
+      try withWriteLock {
+        guard var config = read() else { return }
+        config["enabled"] = false
+        config["generation"] = revision
+        try write(config)
+      }
+    } catch { SecItemDelete(query as CFDictionary) }
   }
   static func clear() {
     mutex.lock(); defer { mutex.unlock() }
     revision = UUID().uuidString
-    SecItemDelete(query as CFDictionary)
+    do { _ = try withWriteLock { SecItemDelete(query as CFDictionary) } }
+    catch { SecItemDelete(query as CFDictionary) }
   }
   static func prepare(_ incoming: [String: Any], token: String) throws -> [String: Any] {
     if incoming["homeserver"] as? String != "https://gravitas.cool" {
@@ -96,32 +115,39 @@ enum NotificationSession {
     var config = incoming
     config["store"] = directory.path
     config["enabled"] = true
-    let previous = read()
-    if previous?["store"] as? String == directory.path,
-       previous?["subject"] as? String == subject,
-       previous?["user_id"] as? String == user {
-      // Native storage owns refresh tokens once shared. Dart's older snapshot
-      // must never overwrite a token rotated while River was terminated.
-      config["session"] = previous?["session"]
-      config["generation"] = previous?["generation"]
-    } else {
-      config["generation"] = UUID().uuidString
+    return try withWriteLock {
+      let previous = read()
+      if previous?["store"] as? String == directory.path,
+         previous?["subject"] as? String == subject,
+         previous?["user_id"] as? String == user {
+        // Native storage owns refresh tokens once shared. Dart's older snapshot
+        // must never overwrite a token rotated while River was terminated.
+        config["session"] = previous?["session"]
+        config["generation"] = previous?["generation"]
+      } else {
+        config["generation"] = UUID().uuidString
+      }
+      try write(config, create: true)
+      return config
     }
-    try write(config)
-    return config
   }
   static func save(store: String, session: String) -> Bool {
     mutex.lock(); defer { mutex.unlock() }
-    guard var config = read(), config["store"] as? String == store,
-          let data = session.data(using: .utf8),
-          let credentials = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-          credentials["user_id"] as? String == config["user_id"] as? String else { return false }
-    if let saved = config["session"] as? String,
-       let bytes = saved.data(using: .utf8),
-       let previous = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any],
-       previous["device_id"] as? String != credentials["device_id"] as? String { return false }
-    config["session"] = session
-    do { try write(config); return true } catch { return false }
+    do {
+      return try withWriteLock {
+        guard var config = read(), config["store"] as? String == store,
+              let data = session.data(using: .utf8),
+              let credentials = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              credentials["user_id"] as? String == config["user_id"] as? String else { return false }
+        if let saved = config["session"] as? String,
+           let bytes = saved.data(using: .utf8),
+           let previous = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any],
+           previous["device_id"] as? String != credentials["device_id"] as? String { return false }
+        config["session"] = session
+        try write(config)
+        return true
+      }
+    } catch { return false }
   }
   static func failure(_ message: String) -> NSError {
     NSError(domain: "RiverNotification", code: 1, userInfo: [NSLocalizedDescriptionKey: message])

@@ -33,6 +33,7 @@ final class RunnerTests: XCTestCase {
         let data = try! JSONSerialization.jsonObject(with: Data(ticket.utf8)) as! [String: String]
         XCTAssertEqual(data["room_id"], "!room:remote")
         XCTAssertEqual(data["event_id"], "$event")
+        XCTAssertEqual(data["generation"], "login-1")
         XCTAssertNil(data["body"])
         return ["title": "Friends", "sender": "Bob", "body": body]
       }

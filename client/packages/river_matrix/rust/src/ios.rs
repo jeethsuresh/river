@@ -121,6 +121,10 @@ pub(crate) async fn notification(ticket: &Value) -> Result<Value> {
         config["subject"].is_string() && config["subject"] == ticket["subject"],
         "Different notification account"
     );
+    ensure!(
+        config["generation"].is_string() && config["generation"] == ticket["generation"],
+        "Notification account changed"
+    );
     let permitted = config["homeserver"] == "https://gravitas.cool";
     #[cfg(test)]
     let permitted = permitted
@@ -253,24 +257,39 @@ pub(crate) mod tests {
                 .to_string()
                 .contains("disabled")
         );
+        install(json!({"store":store,"subject":"bob","enabled":true,"generation":"new"}));
+        let mut stale = ticket;
+        stale["generation"] = json!("previous");
+        assert!(
+            notification(&stale)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("account changed")
+        );
         std::fs::remove_dir_all(path)?;
         Ok(())
     }
-    #[tokio::test]
-    async fn unrelated_homeservers_keep_their_existing_session_storage() -> Result<()> {
+    #[test]
+    fn unrelated_homeservers_keep_their_existing_session_storage() -> Result<()> {
         let path =
             std::env::temp_dir().join(format!("river-custom-server-{}", uuid::Uuid::new_v4()));
-        let core = MatrixCore::open(
-            "https://127.0.0.1:9".into(),
-            "@alice:custom.test".into(),
-            path.to_str().unwrap().into(),
-            "isolated-custom-server-passphrase-long-enough".into(),
-            None,
-        )
-        .await?;
-        assert!(core.ios_store.is_none());
-        core.close(false).await?;
-        drop(core);
+        {
+            // Shut down SDK tasks that can retain open SQLite handles.
+            let runtime = tokio::runtime::Runtime::new()?;
+            runtime.block_on(async {
+                let core = MatrixCore::open(
+                    "https://127.0.0.1:9".into(),
+                    "@alice:custom.test".into(),
+                    path.to_str().unwrap().into(),
+                    "isolated-custom-server-passphrase-long-enough".into(),
+                    None,
+                )
+                .await?;
+                assert!(core.ios_store.is_none());
+                core.close(false).await
+            })?;
+        }
         std::fs::remove_dir_all(path)?;
         Ok(())
     }
