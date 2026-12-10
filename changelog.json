@@ -1,9 +1,10 @@
 {
   "schemaVersion": 1,
-  "version": "0.16.9",
-  "versionCode": 47,
+  "version": "0.16.10",
+  "versionCode": 48,
   "changes": [
-    "Fixed startup freezes when saved messages or posts contain ordinary web links.",
-    "Long links with repeated punctuation no longer stall image preview parsing."
+    "iPhone message notifications show message text for both encrypted and unencrypted conversations.",
+    "Encrypted notification previews are decrypted on your device before display. Missing keys or network access keep a generic alert.",
+    "Open River once after updating on iPhone to enable local notification previews."
   ]
 }

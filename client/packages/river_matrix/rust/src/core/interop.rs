@@ -49,6 +49,14 @@ async fn fixture_client(
     homeserver: &str,
     customize: impl FnOnce(ClientBuilder) -> ClientBuilder,
 ) -> Result<Client> {
+    fixture_client_at(homeserver, customize, None).await
+}
+
+async fn fixture_client_at(
+    homeserver: &str,
+    customize: impl FnOnce(ClientBuilder) -> ClientBuilder,
+    store: Option<&std::path::Path>,
+) -> Result<Client> {
     anyhow::ensure!(
         matches!(
             homeserver,
@@ -58,7 +66,9 @@ async fn fixture_client(
     );
     let ca = std::fs::read(std::env::var("MATRIX_TEST_CA")?)?;
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let store = std::env::temp_dir().join(format!("river-matrix-test-{}", uuid::Uuid::new_v4()));
+    let default_store =
+        std::env::temp_dir().join(format!("river-matrix-test-{}", uuid::Uuid::new_v4()));
+    let store = store.unwrap_or(&default_store);
     Ok(customize(Client::builder())
         .homeserver_url(homeserver)
         .with_encryption_settings(matrix_sdk::encryption::EncryptionSettings {
@@ -977,11 +987,33 @@ async fn unverified_session_delivery(fresh: &MatrixCore, peer: &MatrixCore) -> R
 }
 
 async fn encrypted_notification_previews(first: &MatrixCore) -> Result<()> {
-    let peer = device_as(
-        &format!("RIVER-NOTIFY-{}", uuid::Uuid::new_v4()),
-        "deactlater",
+    let store =
+        std::env::temp_dir().join(format!("river-notification-test-{}", uuid::Uuid::new_v4()));
+    let client = fixture_client_at(
+        "https://native.test:8448",
+        |builder| {
+            builder.cross_process_store_config(
+                matrix_sdk_common::cross_process_lock::CrossProcessLockConfig::multi_process(
+                    uuid::Uuid::new_v4().to_string(),
+                ),
+            )
+        },
+        Some(&store),
     )
     .await?;
+    client
+        .matrix_auth()
+        .login_username("deactlater", "password123")
+        .device_id(&format!("RIVER-NOTIFY-{}", uuid::Uuid::new_v4()))
+        .request_refresh_token()
+        .send()
+        .await?;
+    let peer = fixture_core(client)?;
+    let config = json!({"enabled":true,"subject":"notification-recipient","generation":"fixture-login",
+        "store":store,"store_key":"isolated-test-store-passphrase-long-enough",
+        "homeserver":"https://native.test:8448","user_id":peer.own_user,
+        "session":peer.credentials().await?});
+    crate::ios::tests::install(config);
     step(&[first, &peer]).await?;
     let mut create = create_room::v3::Request::new();
     create.name = Some("Notification friends".into());
@@ -1007,23 +1039,12 @@ async fn encrypted_notification_previews(first: &MatrixCore) -> Result<()> {
     let event = sent["event_id"].as_str().unwrap();
     // Do not sync the recipient: the notification operation must fetch its
     // to-device room key itself using the ordinary shared SDK sync.
-    let mut result = json!({});
-    for attempt in 0..3 {
-        result = serde_json::from_str(
-            &peer
-                .action(
-                    json!({"action":"notification","room":room.room_id(),"event":event})
-                        .to_string(),
-                )
-                .await?,
-        )?;
-        if result["needs_sync"] != true {
-            break;
-        }
-        if attempt < 2 {
-            peer.sync().await?;
-        }
-    }
+    peer.close(false).await?;
+    let ticket = json!({"subject":"notification-recipient","store":store,"generation":"fixture-login",
+        "room_id":room.room_id(),"event_id":event});
+    // Open the device from persistent storage as the real notification bridge
+    // does. Fetch the to-device keys while the foreground client is closed.
+    let result = crate::ios::notification(&ticket).await?;
     assert_eq!(result["title"], "Notification friends");
     assert_eq!(result["body"], "Hello 🌊🔐 from another device");
     let raw = first
@@ -1044,9 +1065,35 @@ async fn encrypted_notification_previews(first: &MatrixCore) -> Result<()> {
     assert!(own.as_object().unwrap().is_empty());
     room.redact(&matrix_sdk::ruma::EventId::parse(event)?, None, None)
         .await?;
-    let removed: Value =
-        serde_json::from_str(&peer.notification(room.room_id().as_str(), event).await?)?;
+    let removed = crate::ios::notification(&ticket).await?;
     assert!(removed.as_object().unwrap().is_empty());
+
+    let config = crate::ios::configuration(store.to_str().unwrap())?.unwrap();
+    let peer = crate::ios::open(&config).await?;
+    let mut create = create_room::v3::Request::new();
+    create.name = Some("Unencrypted notification friends".into());
+    create.invite = vec![peer.own_user.clone()];
+    let plain = first.client.create_room(create).await?;
+    step(&[first, &peer]).await?;
+    peer.client.join_room_by_id(plain.room_id()).await?;
+    step(&[&peer, first]).await?;
+    let sent: Value = serde_json::from_str(
+        &first
+            .send(
+                plain.room_id().to_string(),
+                "m.room.message".into(),
+                json!({"msgtype":"m.text","body":"Hello without encryption"}).to_string(),
+                uuid::Uuid::new_v4().to_string(),
+            )
+            .await?,
+    )?;
+    peer.close(false).await?;
+    let ticket = json!({"subject":"notification-recipient","store":store,"generation":"fixture-login",
+        "room_id":plain.room_id(),"event_id":sent["event_id"]});
+    let result = crate::ios::notification(&ticket).await?;
+    assert_eq!(result["body"], "Hello without encryption");
+    let peer =
+        crate::ios::open(&crate::ios::configuration(store.to_str().unwrap())?.unwrap()).await?;
     peer.close(true).await?;
     println!(
         "RIVER MATRIX encrypted notification fetch, to-device key sync, emoji preview and redaction PASS"

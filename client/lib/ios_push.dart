@@ -17,6 +17,17 @@ class IOSPush {
     }
   }
 
+  static Future<Map<String, dynamic>> prepareMatrix(
+    Map<String, dynamic> configuration,
+  ) async {
+    if (!supported) return configuration;
+    return await channel.invokeMapMethod<String, dynamic>(
+          'prepareMatrix',
+          configuration,
+        ) ??
+        configuration;
+  }
+
   static Future<void> unbind() async {
     if (!supported) return;
     try {
@@ -25,6 +36,17 @@ class IOSPush {
       // This runtime has no iOS notification registration.
     } on PlatformException {
       // Local sign-out can finish without a working notification service.
+    }
+  }
+
+  static Future<void> clearMatrix() async {
+    if (!supported) return;
+    try {
+      await channel.invokeMethod<void>('clearMatrix');
+    } on MissingPluginException {
+      // A local runtime may not have the iOS bridge.
+    } on PlatformException {
+      // Sign-out must finish even if notification cleanup is unavailable.
     }
   }
 
