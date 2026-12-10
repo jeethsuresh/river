@@ -54,6 +54,8 @@ jobs:
     name: Matrix SDK (${{ matrix.platform }})
     strategy:
       fail-fast: false
+      # Request the Apple SDK runners one at a time to limit queue contention.
+      max-parallel: 1
       matrix:
         include:
           - {os: gravitas-linux, platform: linux}
@@ -242,7 +244,7 @@ jobs:
           - {os: gravitas-linux-22, platform: linux, arch: x64}
           - {os: windows-2022, platform: windows, arch: x64}
           - {os: macos-15, platform: macos, arch: arm64}
-          - {os: macos-15, platform: macos, arch: x64}
+          - {os: macos-15-intel, platform: macos, arch: x64}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     defaults:
