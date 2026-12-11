@@ -2,8 +2,11 @@ import 'dart:async';
 import 'dart:typed_data';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+
+import 'image_preview.dart';
 import 'media.dart';
 
 /// A thin white contour follows transparent pixels as well as rectangular GIFs.
@@ -180,22 +183,19 @@ class _LinkedMediaState extends State<LinkedMedia> {
                   ],
                 );
               }
-              if (widget.sticker) {
-                return StickerImage(image: MemoryImage(bytes));
-              }
+              final provider = MemoryImage(bytes);
               return ConstrainedBox(
                 constraints: const BoxConstraints(
                   maxHeight: 300,
                   maxWidth: 560,
                 ),
-                child: Image.memory(
-                  bytes,
-                  fit: BoxFit.contain,
-                  cacheWidth: 1000,
-                  semanticLabel: widget.label,
-                  errorBuilder: (_, _, _) => const Text(
-                    'Unable to display this image. Check the link.',
-                  ),
+                child: ImagePreview(
+                  image: provider,
+                  label: widget.sticker ? 'Sticker' : widget.label,
+                  thumbnail: widget.sticker
+                      ? StickerImage(image: provider)
+                      : null,
+                  errorMessage: 'Unable to display this image. Check the link.',
                 ),
               );
             },

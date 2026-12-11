@@ -1,7 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -9,6 +12,7 @@ import 'package:http/testing.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:river/cache_io.dart';
 import 'package:river/content_widgets.dart';
+import 'package:river/gravitas_navigation.dart';
 import 'package:river/media.dart';
 import 'package:river/media_widgets.dart';
 import 'package:river/rich_composer.dart';
@@ -166,6 +170,89 @@ void main() {
     expect(cache.loads, 2);
     expect(find.text('Retry image'), findsNothing);
     expect(find.byType(Image), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('linked images open fullscreen and preserve Back and Forward', (
+    tester,
+  ) async {
+    final cache = ReconnectingImageCache()..available = true;
+    final history = GravitasNavigationObserver();
+    final visible = ValueNotifier(true);
+    addTearDown(visible.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorObservers: [history],
+        home: LinkedImageScope(
+          cache: cache,
+          child: Scaffold(
+            body: ValueListenableBuilder(
+              valueListenable: visible,
+              builder: (context, showImage, _) => showImage
+                  ? const RichBody('![A photo](https://host/preview.gif)')
+                  : const Text('Message removed'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final inline = find.byType(Image);
+    final provider = tester.widget<Image>(inline).image;
+    final imageContext = tester.element(inline);
+    await tester.runAsync(() => precacheImage(provider, imageContext));
+    await tester.pumpAndSettle();
+
+    final open = find.byTooltip('View fullscreen');
+    final close = find.byTooltip('Close image preview');
+    await tester.tap(open, kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    expect(close, findsOneWidget);
+    final route = history.current! as RawDialogRoute<void>;
+    expect(route.opaque, isFalse);
+    expect(route.barrierColor, const Color(0xd9000000));
+    expect(find.byType(Image), findsNWidgets(2));
+    final fullscreen = find.byType(Image).last;
+    final fullscreenProvider = tester.widget<Image>(fullscreen).image;
+    final fullscreenContext = tester.element(fullscreen);
+    await tester.runAsync(
+      () => precacheImage(fullscreenProvider, fullscreenContext),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getRect(fullscreen).height, greaterThan(500));
+    await tester.tap(fullscreen);
+    await tester.pumpAndSettle();
+    expect(close, findsOneWidget);
+
+    history.forward();
+    expect(history.current, same(route));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(close, findsNothing);
+    history.forward();
+    await tester.pumpAndSettle();
+    expect(close, findsOneWidget);
+    expect(cache.loads, 1);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(close, findsNothing);
+    await tester.tap(open);
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(2, 2));
+    await tester.pumpAndSettle();
+    expect(close, findsNothing);
+
+    history.forward();
+    await tester.pumpAndSettle();
+    expect(close, findsOneWidget);
+    visible.value = false;
+    await tester.pumpAndSettle();
+    expect(close, findsNothing);
+    history.forward();
+    await tester.pumpAndSettle();
+    expect(close, findsNothing);
+    expect(find.text('Message removed'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_quill/flutter_quill.dart'
@@ -16,6 +18,7 @@ import 'ui_refresh_test.dart' show ReviewRoom;
 
 class AttachmentTransport extends RoomTransport {
   bool encrypted = true;
+  int downloads = 0;
   final uploads = <({String room, String name, int size})>[];
   @override
   Future<MatrixJson> sync() async {
@@ -45,6 +48,14 @@ class AttachmentTransport extends RoomTransport {
   ) async {
     uploads.add((room: room, name: name, size: bytes.length));
     return super.sendAttachment(room, name, mime, bytes, txn);
+  }
+
+  @override
+  Future<Uint8List> downloadAttachment(MatrixJson content) async {
+    downloads++;
+    return base64Decode(
+      'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
+    );
   }
 }
 
@@ -192,6 +203,45 @@ void main() {
       }
     },
   );
+
+  testWidgets('a downloaded Matrix image opens in the fullscreen preview', (
+    tester,
+  ) async {
+    final engine = AttachmentTransport();
+    final api = await connected(engine, []);
+    addTearDown(api.dispose);
+    await tester.pumpWidget(
+      screen(
+        Scaffold(
+          body: MatrixAttachmentCard(
+            app: api,
+            content: const {
+              'msgtype': 'm.image',
+              'body': 'photo.gif',
+              'file': {'url': 'mxc://example.org/photo'},
+            },
+          ),
+        ),
+      ),
+    );
+    final download = find.byTooltip('Download attachment');
+    await tester.tap(download);
+    await tester.pumpAndSettle();
+    final inline = find.byType(Image);
+    final provider = tester.widget<Image>(inline).image;
+    final imageContext = tester.element(inline);
+    await tester.runAsync(() => precacheImage(provider, imageContext));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('View fullscreen'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Image), findsNWidgets(2));
+    await tester.tap(find.byTooltip('Close image preview'));
+    await tester.pumpAndSettle();
+    expect(engine.downloads, 1);
+    expect(find.byTooltip('Save a copy'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'old attachment messages retain names without download or retry controls',

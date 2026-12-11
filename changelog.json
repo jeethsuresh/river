@@ -1,8 +1,9 @@
 {
   "schemaVersion": 1,
-  "version": "0.16.11",
-  "versionCode": 49,
+  "version": "0.16.12",
+  "versionCode": 50,
   "changes": [
+    "Tap an image, GIF, or sticker to view it fullscreen over a dimmed background.",
     "Type Markdown directly in the composer and see formatting as you type.",
     "Paste photos, audio, videos and files into drafts, or use the Android share sheet to choose a River chat, community, discussion or post.",
     "Insert stickers from Palette Keyboard in the composer or add them from the reaction picker.",
