@@ -54,6 +54,12 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND"/>
+                <action android:name="android.intent.action.SEND_MULTIPLE"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="*/*"/>
+            </intent-filter>
             <!-- These links only resume the verifier-bound pending exchange.
                  Do not send auth callbacks to Flutter's navigation stack. -->
             <meta-data android:name="flutter_deeplinking_enabled" android:value="false"/>

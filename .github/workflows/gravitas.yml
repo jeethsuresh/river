@@ -9,11 +9,11 @@ permissions:
   contents: read
 concurrency:
   group: river-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   matrix-interop:
     runs-on: gravitas-linux
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Check out the Gravitas interoperability fixture
@@ -54,6 +54,8 @@ jobs:
     name: Matrix SDK (${{ matrix.platform }})
     strategy:
       fail-fast: false
+      # Request the Apple SDK runners one at a time to limit queue contention.
+      max-parallel: 1
       matrix:
         include:
           - {os: gravitas-linux, platform: linux}
@@ -163,7 +165,7 @@ jobs:
       matrix:
         target: [backend-test, frontend-test, matrix-browser-test]
     runs-on: gravitas-linux
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.target == 'matrix-browser-test' && 90 || 45 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -241,8 +243,8 @@ jobs:
         include:
           - {os: gravitas-linux-22, platform: linux, arch: x64}
           - {os: windows-2022, platform: windows, arch: x64}
-          - {os: macos-15, platform: macos, arch: arm64}
-          - {os: macos-15, platform: macos, arch: x64}
+          - {os: macos-26, platform: macos, arch: arm64}
+          - {os: macos-15-intel, platform: macos, arch: x64}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     defaults:

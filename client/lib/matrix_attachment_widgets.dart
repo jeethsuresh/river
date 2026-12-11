@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:mime/mime.dart';
 import 'api.dart';
 import 'attachment_limits.dart';
+import 'composer_attachments.dart' show cleanFileName;
+import 'composer_media_download.dart';
 import 'image_preview.dart';
 import 'media_widgets.dart';
 
@@ -71,10 +73,11 @@ class MatrixAttachmentCard extends StatefulWidget {
     required this.app,
     required this.content,
     this.sticker = false,
+    this.compact = false,
   });
   final RiverApi app;
   final Json content;
-  final bool sticker;
+  final bool sticker, compact;
   @override
   State<MatrixAttachmentCard> createState() => _MatrixAttachmentCardState();
 }
@@ -83,6 +86,12 @@ class _MatrixAttachmentCardState extends State<MatrixAttachmentCard> {
   Uint8List? bytes;
   bool busy = false;
   String? error;
+  @override
+  void initState() {
+    super.initState();
+    if (widget.sticker) download();
+  }
+
   Future<void> download() async {
     final account = widget.app.accountKey;
     setState(() {
@@ -90,9 +99,10 @@ class _MatrixAttachmentCardState extends State<MatrixAttachmentCard> {
       error = null;
     });
     try {
-      final result = await widget.app.matrix.transport.downloadAttachment(
-        widget.content,
-      );
+      final result = await downloadComposerMedia(widget.app, {
+        if (widget.sticker) 'msgtype': 'm.image',
+        ...widget.content,
+      });
       if (mounted && account == widget.app.accountKey) {
         setState(() => bytes = result);
       }
@@ -128,8 +138,14 @@ class _MatrixAttachmentCardState extends State<MatrixAttachmentCard> {
           errorMessage: 'This image cannot be displayed. You can save a copy.',
         ),
       ListTile(
+        dense: widget.compact,
         contentPadding: EdgeInsets.zero,
-        leading: const Icon(Icons.attach_file),
+        leading: Icon(switch (widget.content['msgtype']) {
+          'm.image' => Icons.image_outlined,
+          'm.video' => Icons.video_file_outlined,
+          'm.audio' => Icons.audio_file_outlined,
+          _ => Icons.attach_file,
+        }),
         title: Text(_filename ?? 'Attachment'),
         subtitle: Text(
           error ??
@@ -147,7 +163,7 @@ class _MatrixAttachmentCardState extends State<MatrixAttachmentCard> {
                     : () async {
                         try {
                           await FilePicker.saveFile(
-                            fileName: _filename ?? 'attachment',
+                            fileName: cleanFileName(_filename ?? 'attachment'),
                             bytes: bytes,
                           );
                         } catch (_) {

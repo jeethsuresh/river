@@ -455,7 +455,9 @@ void main() {
           home: Scaffold(body: RichComposer(controller: controller)),
         ),
       );
-      await tester.tap(find.byTooltip('Insert image or GIF'));
+      await tester.tap(find.byTooltip('Attach files'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Image or GIF link'));
       await tester.pumpAndSettle();
       await tester.enterText(
         find.widgetWithText(TextField, 'Image or GIF URL'),
@@ -473,7 +475,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(controller.text, contains('Existing draft'));
       expect(controller.text, contains('![Image](<https://host/a.gif>)'));
-      expect(find.text('Markdown'), findsOneWidget);
+      expect(find.text('Markdown'), findsNothing);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
       controller.dispose();

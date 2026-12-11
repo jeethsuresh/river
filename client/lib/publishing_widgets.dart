@@ -11,12 +11,19 @@ import 'api.dart';
 import 'comment_tree.dart';
 import 'content_widgets.dart';
 import 'rich_composer.dart';
+import 'composer_attachments.dart';
 
 String postPath(String event) => '/posts/${Uri.encodeComponent(event)}';
 String postLink(String event) => '${RiverApi.endpoint}${postPath(event)}';
 
 class PostScreen extends StatefulWidget {
-  const PostScreen({super.key, required this.app, required this.event});
+  const PostScreen({
+    super.key,
+    required this.app,
+    required this.event,
+    this.initialFiles = const [],
+  });
+  final List<ComposerFile> initialFiles;
   final RiverApi app;
   final String event;
   @override
@@ -27,6 +34,7 @@ class _PostScreenState extends State<PostScreen> {
   Json? data, parent;
   final comments = <Json>[];
   final draft = TextEditingController();
+  late final files = AttachmentDraft(widget.initialFiles);
   String? cursor, error, payload;
   String txn = transactionId();
   String? draftAudience;
@@ -36,6 +44,7 @@ class _PostScreenState extends State<PostScreen> {
   void initState() {
     super.initState();
     draft.addListener(captureAudience);
+    files.addListener(captureAudience);
     unawaited(load());
     changes = widget.app.changes.stream.listen((_) => load());
   }
@@ -43,7 +52,7 @@ class _PostScreenState extends State<PostScreen> {
   void captureAudience() {
     if (!mounted) return;
     setState(() {
-      if (draft.text.isEmpty) {
+      if (draft.text.isEmpty && !files.isNotEmpty) {
         draftAudience = null;
       } else {
         draftAudience ??= commentAudience;
@@ -56,6 +65,7 @@ class _PostScreenState extends State<PostScreen> {
     changes?.cancel();
     draft.removeListener(captureAudience);
     draft.dispose();
+    files.dispose();
     super.dispose();
   }
 
@@ -121,23 +131,33 @@ class _PostScreenState extends State<PostScreen> {
 
   Future<void> send() async {
     final body = draft.text.trim();
-    if (body.isEmpty || sending) return;
+    if ((body.isEmpty && !files.isNotEmpty) || sending) return;
+    final account = widget.app.accountKey;
+    bool current() => mounted && widget.app.accountKey == account;
     final audience = draftAudience ?? commentAudience;
-    final nextPayload = '$body:${parent?['event_id']}:$audience';
-    if (payload != nextPayload) {
-      payload = nextPayload;
-      txn = transactionId();
-    }
+    final target = parent?['event_id'] as String?;
     setState(() => sending = true);
     try {
+      final markdown = await files.appendToBody(
+        widget.app,
+        body,
+        current: current,
+      );
+      if (!current()) return;
+      final nextPayload = '$markdown:$target:$audience';
+      if (payload != nextPayload) {
+        payload = nextPayload;
+        txn = transactionId();
+      }
       await widget.app.postComment(
         widget.event,
-        body,
+        markdown,
         txn,
-        parent: parent?['event_id'] as String?,
+        parent: target,
         audience: audience,
       );
-      if (!mounted) return;
+      if (!current()) return;
+      files.clear();
       if (draft.text.trim() == body) {
         draft.clear();
         draftAudience = null;
@@ -207,7 +227,10 @@ class _PostScreenState extends State<PostScreen> {
                         style: contentTitleStyle.copyWith(fontSize: 22),
                       ),
                       const SizedBox(height: 6),
-                      RichBody((entry['content'] as Json)['body'] as String),
+                      RichBody(
+                        (entry['content'] as Json)['body'] as String,
+                        app: widget.app,
+                      ),
                       const SizedBox(height: 4),
                       Wrap(
                         spacing: 8,
@@ -224,6 +247,7 @@ class _PostScreenState extends State<PostScreen> {
                             style: contentMetaStyle,
                           ),
                           ReactionBar(
+                            app: widget.app,
                             enabled: widget.app.user != null,
                             summary:
                                 ((data?['reaction_summary'] as List?) ?? [])
@@ -391,6 +415,9 @@ class _PostScreenState extends State<PostScreen> {
               Expanded(
                 child: RichComposer(
                   controller: draft,
+                  attachments: files,
+                  mediaEnabled: widget.app.matrixConnected,
+                  enabled: !sending,
                   label: 'Write a comment',
                   onSubmit: sending ? null : send,
                 ),

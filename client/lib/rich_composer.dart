@@ -1,20 +1,16 @@
-// The clipboard switch is experimental in pinned flutter_quill 11.6.0.
-// Keep it off so pasted HTML cannot inject remote embeds into a message editor.
-// ignore_for_file: experimental_member_use
 import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_quill/flutter_quill.dart' as q;
-import 'package:markdown/markdown.dart' as md;
-import 'package:markdown_quill/markdown_quill.dart';
-import 'content_widgets.dart';
+
+import 'composer_attachments.dart';
+import 'composer_clipboard.dart';
+import 'composer_markdown.dart';
 import 'media.dart';
 import 'media_widgets.dart';
-import 'publishing_widgets.dart' show MarkdownShortcuts, MarkdownToolbar;
+import 'publishing_widgets.dart' show MarkdownShortcuts;
 
-/// One editor for web and Android. Markdown remains the portable event body;
-/// changing modes alone never rewrites a draft or an existing immutable event.
 class RichComposer extends StatefulWidget {
   const RichComposer({
     super.key,
@@ -29,6 +25,8 @@ class RichComposer extends StatefulWidget {
     this.onSubmit,
     this.sendOnEnter = false,
     this.onAttach,
+    this.attachments,
+    this.mediaEnabled = true,
     this.onChanged,
     this.validator,
   });
@@ -36,9 +34,10 @@ class RichComposer extends StatefulWidget {
   final String label, hint;
   final int maxLength;
   final double minHeight, maxHeight;
-  final bool enabled, compact;
+  final bool enabled, compact, mediaEnabled;
   final bool sendOnEnter;
   final VoidCallback? onSubmit, onAttach;
+  final AttachmentDraft? attachments;
   final ValueChanged<String>? onChanged;
   final FormFieldValidator<String>? validator;
 
@@ -47,21 +46,15 @@ class RichComposer extends StatefulWidget {
 }
 
 class _RichComposerState extends State<RichComposer> {
-  final focus = FocusNode(), scroll = ScrollController();
-  final editorKey = GlobalKey<q.EditorState>();
+  final focus = FocusNode();
   final field = GlobalKey<FormFieldState<String>>();
-  final toMarkdown = DeltaToMarkdown();
-  final toDelta = MarkdownToDelta(
-    markdownDocument: md.Document(
-      encodeHtml: false,
-      extensionSet: md.ExtensionSet.gitHubFlavored,
-    ),
-  );
-  late q.QuillController editor;
-  StreamSubscription<q.DocChange>? subscription;
-  String mode = 'Write', loaded = '', editMode = 'Write';
-  bool syncing = false, extended = false;
+  late final ComposerMarkdownController editor;
+  late final VoidCallback stopBrowserPaste;
+  bool syncing = false, importing = false;
+  late String loaded;
 
+  bool get canAttach =>
+      widget.enabled && widget.mediaEnabled && widget.attachments != null;
   bool get desktopSend =>
       widget.sendOnEnter &&
       const {
@@ -70,529 +63,381 @@ class _RichComposerState extends State<RichComposer> {
         TargetPlatform.windows,
       }.contains(defaultTargetPlatform);
 
-  KeyEventResult? submitKey(KeyEvent event) {
-    if (!desktopSend ||
-        !widget.enabled ||
-        widget.onSubmit == null ||
-        (event.logicalKey != LogicalKeyboardKey.enter &&
-            event.logicalKey != LogicalKeyboardKey.numpadEnter) ||
-        HardwareKeyboard.instance.isShiftPressed ||
-        HardwareKeyboard.instance.isControlPressed ||
-        HardwareKeyboard.instance.isMetaPressed ||
-        HardwareKeyboard.instance.isAltPressed) {
-      return null;
-    }
-    final raw = editorKey.currentState;
-    if (raw is q.QuillRawEditorState) {
-      final composing = raw.composingRange.value;
-      if (composing.isValid && !composing.isCollapsed) return null;
-    }
-    if (event is KeyDownEvent) widget.onSubmit!();
-    return KeyEventResult.handled;
-  }
-
   @override
   void initState() {
     super.initState();
-    load();
+    loaded = widget.controller.text;
+    editor = ComposerMarkdownController.fromValue(widget.controller.value)
+      ..addListener(editorChanged);
     widget.controller.addListener(sourceChanged);
+    widget.attachments?.addListener(attachmentsChanged);
+    stopBrowserPaste = listenForBrowserFilePaste(
+      () =>
+          canAttach &&
+          focus.hasFocus &&
+          ModalRoute.of(context)?.isCurrent != false,
+      (files) => unawaited(import(() => files)),
+    );
   }
 
-  // Quill cannot represent every Markdown block. Preserve those documents in
-  // the source editor instead of silently deleting images, tables or raw HTML.
-  bool needsSource(String source) {
-    bool unsupported(md.Node node, {bool code = false, bool quote = false}) {
-      if (node is md.Text) {
-        return !code && RegExp(r'<[!/]?[a-zA-Z]').hasMatch(node.text);
-      }
-      if (node is! md.Element) return false;
-      if (['img', 'table', 'hr'].contains(node.tag)) return true;
-      if (quote &&
-          [
-            'h1',
-            'h2',
-            'h3',
-            'h4',
-            'h5',
-            'h6',
-            'ul',
-            'ol',
-            'pre',
-          ].contains(node.tag)) {
-        return true;
-      }
-      return (node.children ?? []).any(
-        (child) => unsupported(
-          child,
-          code: code || ['code', 'pre'].contains(node.tag),
-          quote: quote || node.tag == 'blockquote',
-        ),
-      );
-    }
-
-    return md.Document(
-      encodeHtml: false,
-      extensionSet: md.ExtensionSet.gitHubFlavored,
-    ).parseLines(source.split('\n')).any(unsupported);
-  }
-
-  void load() {
-    loaded = widget.controller.text;
-    extended = needsSource(loaded);
-    if (extended) mode = 'Markdown';
-    editor = q.QuillController(
-      document: extended || loaded.isEmpty
-          ? q.Document()
-          : q.Document.fromDelta(toDelta.convert(loaded)),
-      selection: const TextSelection.collapsed(offset: 0),
-      // Files use Matrix media uploads. Rich clipboard HTML must not embed
-      // remote images, unsupported formatting, or hidden tracking content.
-      config: const q.QuillControllerConfig(
-        clipboardConfig: q.QuillClipboardConfig(enableExternalRichPaste: false),
-      ),
-    )..readOnly = !widget.enabled;
-    listenDocument();
-    editor.addListener(selectionChanged);
-  }
-
-  void listenDocument() {
-    subscription?.cancel();
-    subscription = editor.changes.listen((change) {
-      if (syncing || change.source != q.ChangeSource.local) return;
-      final source = toMarkdown.convert(editor.document.toDelta()).trimRight();
-      if (source.characters.length > widget.maxLength) {
-        // Reject the entire edit, including a large paste, rather than truncate
-        // Markdown delimiters or split a grapheme/IME composition.
-        syncing = true;
-        final old = editor.document;
-        editor.document = q.Document.fromDelta(change.before);
-        listenDocument();
-        old.close();
-        syncing = false;
-        return;
-      }
-      syncing = true;
-      loaded = source;
-      widget.controller.value = TextEditingValue(
-        text: source,
-        selection: TextSelection.collapsed(offset: source.length),
-      );
-      syncing = false;
-      field.currentState?.didChange(source);
-      widget.onChanged?.call(source);
-      if (mounted) setState(() {});
-    });
-  }
-
-  void replaceDocument() {
-    final old = editor.document;
-    editor.document = extended || loaded.isEmpty
-        ? q.Document()
-        : q.Document.fromDelta(toDelta.convert(loaded));
-    listenDocument();
-    old.close();
-  }
-
-  void selectionChanged() {
-    if (!syncing && mounted) setState(() {});
-  }
-
-  void sourceChanged() {
-    if (syncing || loaded == widget.controller.text) return;
-    loaded = widget.controller.text;
-    if (mode != 'Markdown') {
-      syncing = true;
-      extended = needsSource(loaded);
-      if (extended) mode = 'Markdown';
-      replaceDocument();
-      syncing = false;
-    }
-    field.currentState?.didChange(loaded);
-    // Includes programmatic clears and toolbar edits: audience capture uses the
-    // same notification path as keyboard input.
-    widget.onChanged?.call(loaded);
+  void attachmentsChanged() {
     if (mounted) setState(() {});
   }
 
+  void editorChanged() {
+    if (syncing) return;
+    syncing = true;
+    widget.controller.value = editor.value;
+    syncing = false;
+    textChanged();
+  }
+
+  void sourceChanged() {
+    if (syncing) return;
+    syncing = true;
+    editor.value = widget.controller.value;
+    syncing = false;
+    textChanged();
+  }
+
+  void textChanged() {
+    if (loaded == editor.text) return;
+    loaded = editor.text;
+    field.currentState?.didChange(loaded);
+    widget.onChanged?.call(loaded);
+  }
+
   @override
-  void didUpdateWidget(covariant RichComposer old) {
-    super.didUpdateWidget(old);
-    if (widget.controller != old.controller) {
-      old.controller.removeListener(sourceChanged);
+  void didUpdateWidget(covariant RichComposer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(sourceChanged);
       widget.controller.addListener(sourceChanged);
       sourceChanged();
     }
-    editor.readOnly = !widget.enabled;
+    if (oldWidget.attachments != widget.attachments) {
+      oldWidget.attachments?.removeListener(attachmentsChanged);
+      widget.attachments?.addListener(attachmentsChanged);
+    }
   }
 
-  void changeMode(String next) {
-    if (next == 'Write' &&
-        mode != 'Write' &&
-        loaded != toMarkdown.convert(editor.document.toDelta()).trimRight()) {
-      if (needsSource(widget.controller.text)) {
-        setState(() => extended = true);
+  void replaceSelection(String value) {
+    final start = editor.selection.isValid
+        ? editor.selection.start
+        : editor.text.length;
+    final end = editor.selection.isValid
+        ? editor.selection.end
+        : editor.text.length;
+    final next = editor.text.replaceRange(start, end, value);
+    if (next.characters.length > widget.maxLength) return;
+    editor.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: start + value.length),
+    );
+  }
+
+  Future<void> import(
+    Future<List<ComposerFile>> Function() read, {
+    Future<void> Function()? otherwise,
+  }) async {
+    if (!canAttach || importing) return;
+    final target = widget.attachments!;
+    setState(() => importing = true);
+    try {
+      final files = await read();
+      if (!mounted ||
+          !canAttach ||
+          target != widget.attachments ||
+          ModalRoute.of(context)?.isCurrent == false) {
         return;
       }
-      syncing = true;
-      extended = false;
-      replaceDocument();
-      syncing = false;
+      if (files.isEmpty) {
+        await otherwise?.call();
+      } else {
+        target.add(files);
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not attach files. $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => importing = false);
     }
-    setState(() {
-      if (next == 'Preview' && mode != 'Preview') editMode = mode;
-      mode = next;
-      extended = needsSource(widget.controller.text);
-    });
   }
 
-  void format(q.Attribute attribute) {
-    final current = editor.getSelectionStyle().attributes[attribute.key];
-    editor.formatSelection(
-      current?.value == attribute.value
-          ? q.Attribute.clone(attribute, null)
-          : attribute,
-    );
-    focus.requestFocus();
-  }
+  Future<void> paste([EditableTextState? state]) => import(
+    readClipboardFiles,
+    otherwise: () async {
+      if (state != null) {
+        await state.pasteText(SelectionChangedCause.toolbar);
+      } else {
+        if (focus.context case final context? when focus.hasFocus) {
+          Actions.maybeInvoke(
+            context,
+            const PasteTextIntent(SelectionChangedCause.keyboard),
+          );
+        }
+      }
+    },
+  );
 
-  Future<void> link() async {
-    final selected = editor.selection;
-    final current =
-        editor.getSelectionStyle().attributes[q.Attribute.link.key]?.value
-            as String? ??
-        '';
-    final input = TextEditingController(text: current);
-    String? error;
-    final result = await showDialog<String>(
+  Future<void> mediaMenu() async {
+    final target = widget.attachments;
+    final action = await showModalBottomSheet<String>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, update) => AlertDialog(
-          title: const Text('Insert link'),
-          content: TextField(
-            controller: input,
-            autofocus: true,
-            decoration: InputDecoration(
-              labelText: 'Link URL',
-              hintText: 'https://example.com',
-              errorText: error,
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            if (current.isNotEmpty)
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, ''),
-                child: const Text('Remove link'),
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (canAttach) ...[
+              ListTile(
+                leading: const Icon(Icons.attach_file),
+                title: const Text('Choose files'),
+                onTap: () => Navigator.pop(context, 'files'),
               ),
-            FilledButton(
-              onPressed: () {
-                final url = input.text.trim();
-                if (contentLink(url) == null) {
-                  update(() => error = 'Use a web, mail or relative URL.');
-                } else {
-                  Navigator.pop(ctx, url);
-                }
-              },
-              child: const Text('Apply'),
+              ListTile(
+                leading: const Icon(Icons.image_outlined),
+                title: const Text('Choose sticker image'),
+                onTap: () => Navigator.pop(context, 'stickerFile'),
+              ),
+            ],
+            ListTile(
+              leading: const Icon(Icons.auto_awesome_outlined),
+              title: const Text('Saved stickers'),
+              onTap: () => Navigator.pop(context, 'stickers'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.gif_box_outlined),
+              title: const Text('Image or GIF link'),
+              onTap: () => Navigator.pop(context, 'link'),
             ),
           ],
         ),
       ),
     );
-    // The dialog's closing animation can still reference its input controller.
-    await Future<void>.delayed(const Duration(milliseconds: 300));
-    input.dispose();
-    if (result == null || !mounted) return;
-    editor.updateSelection(selected, q.ChangeSource.local);
-    if (selected.isCollapsed && result.isNotEmpty) {
-      editor.replaceText(
-        selected.start,
-        0,
-        result,
-        TextSelection.collapsed(offset: selected.start + result.length),
-      );
-      editor.formatText(selected.start, result.length, q.LinkAttribute(result));
-    } else {
-      editor.formatSelection(q.LinkAttribute(result.isEmpty ? null : result));
+    if (!mounted || !widget.enabled || target != widget.attachments) return;
+    if (action == 'files' || action == 'stickerFile') {
+      await import(() => pickComposerFiles(sticker: action == 'stickerFile'));
+    } else if (action != null) {
+      final sticker = action == 'stickers';
+      final url = sticker
+          ? await chooseSticker(context)
+          : await askMediaLink(context);
+      if (url != null &&
+          mounted &&
+          widget.enabled &&
+          target == widget.attachments) {
+        replaceSelection('\n\n${mediaMarkdown(url, sticker: sticker)}\n\n');
+      }
     }
-    focus.requestFocus();
-  }
-
-  Future<void> insertMedia({bool sticker = false}) async {
-    final url = sticker
-        ? await chooseSticker(context)
-        : await askMediaLink(context);
-    if (url == null || !mounted || !widget.enabled) return;
-    final text = widget.controller.text;
-    final selection = widget.controller.selection;
-    final start = selection.isValid ? selection.start : text.length;
-    final end = selection.isValid ? selection.end : text.length;
-    final inserted = '\n\n${mediaMarkdown(url, sticker: sticker)}\n\n';
-    if ((text.length - (end - start) + inserted.length) > widget.maxLength) {
-      return;
-    }
-    widget.controller.value = TextEditingValue(
-      text: text.replaceRange(start, end, inserted),
-      selection: TextSelection.collapsed(offset: start + inserted.length),
-    );
   }
 
   @override
   void dispose() {
+    stopBrowserPaste();
     widget.controller.removeListener(sourceChanged);
-    subscription?.cancel();
-    editor.removeListener(selectionChanged);
+    widget.attachments?.removeListener(attachmentsChanged);
     editor.dispose();
     focus.dispose();
-    scroll.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => Localizations.override(
-    context: context,
-    delegates: const [q.FlutterQuillLocalizations.delegate],
-    child: buildEditor(context),
-  );
-
-  List<Widget> visualTools() => [
-    for (final item in <(String, IconData, q.Attribute)>[
-      ('Bold', Icons.format_bold, q.Attribute.bold),
-      ('Italic', Icons.format_italic, q.Attribute.italic),
-      ('Strikethrough', Icons.format_strikethrough, q.Attribute.strikeThrough),
-      ('Heading', Icons.title, q.Attribute.h2),
-      ('Bullet list', Icons.format_list_bulleted, q.Attribute.ul),
-      ('Numbered list', Icons.format_list_numbered, q.Attribute.ol),
-      ('Quote', Icons.format_quote, q.Attribute.blockQuote),
-      ('Code', Icons.code, q.Attribute.inlineCode),
-      ('Code block', Icons.data_object, q.Attribute.codeBlock),
-    ])
-      IconButton(
-        tooltip: item.$1,
-        isSelected:
-            editor.getSelectionStyle().attributes[item.$3.key]?.value ==
-            item.$3.value,
-        onPressed: widget.enabled && mode != 'Preview'
-            ? () => format(item.$3)
-            : null,
-        icon: Icon(item.$2, size: 18),
-      ),
-    IconButton(
-      tooltip: 'Insert link',
-      onPressed: widget.enabled && mode != 'Preview' ? link : null,
-      icon: const Icon(Icons.link, size: 18),
-    ),
-    IconButton(
-      tooltip: 'Undo',
-      onPressed: widget.enabled && mode != 'Preview' && editor.hasUndo
-          ? editor.undo
-          : null,
-      icon: const Icon(Icons.undo, size: 18),
-    ),
-    IconButton(
-      tooltip: 'Redo',
-      onPressed: widget.enabled && mode != 'Preview' && editor.hasRedo
-          ? editor.redo
-          : null,
-      icon: const Icon(Icons.redo, size: 18),
-    ),
-  ];
-
-  Widget buildEditor(BuildContext context) => FormField<String>(
+  Widget build(BuildContext context) => FormField<String>(
     key: field,
     initialValue: widget.controller.text,
     validator: (_) => widget.validator?.call(widget.controller.text),
-    builder: (state) => Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        IconButtonTheme(
-          data: IconButtonThemeData(
-            style: IconButton.styleFrom(
-              minimumSize: const Size(32, 32),
-              padding: const EdgeInsets.all(4),
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              visualDensity: VisualDensity.compact,
-            ),
-          ),
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (mode == 'Markdown' ||
-                    mode == 'Preview' && editMode == 'Markdown')
-                  MarkdownToolbar(
-                    controller: widget.controller,
-                    inline: true,
-                    enabled: widget.enabled && mode != 'Preview',
-                  )
-                else
-                  ...visualTools(),
-                const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 4),
-                  child: Text('|'),
-                ),
-                IconButton(
-                  tooltip: 'Attach files',
-                  onPressed: widget.enabled && mode != 'Preview'
-                      ? widget.onAttach
-                      : null,
-                  icon: const Icon(Icons.attach_file, size: 18),
-                ),
-                IconButton(
-                  tooltip: 'Insert image or GIF',
-                  onPressed: widget.enabled && mode != 'Preview'
-                      ? insertMedia
-                      : null,
-                  icon: const Icon(Icons.gif_box_outlined, size: 18),
-                ),
-                IconButton(
-                  tooltip: 'Insert sticker',
-                  onPressed: widget.enabled && mode != 'Preview'
-                      ? () => insertMedia(sticker: true)
-                      : null,
-                  icon: const Icon(Icons.auto_awesome_outlined, size: 18),
-                ),
-                const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 4),
-                  child: Text('|'),
-                ),
-                TextButton(
-                  onPressed: widget.enabled
-                      ? () => changeMode(
-                          mode == 'Markdown' ? 'Write' : 'Markdown',
-                        )
-                      : null,
-                  style: TextButton.styleFrom(
-                    foregroundColor: mode == 'Markdown'
-                        ? Theme.of(context).colorScheme.primary
-                        : Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        mode == 'Markdown'
-                            ? Icons.check_box_outlined
-                            : Icons.check_box_outline_blank,
-                        size: 16,
+    builder: (state) => InputDecorator(
+      decoration: InputDecoration(
+        errorText: state.errorText,
+        contentPadding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+        filled: true,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (widget.attachments?.isNotEmpty == true)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  for (final file in widget.attachments!.files)
+                    InputChip(
+                      avatar: file.isImage
+                          ? ClipRRect(
+                              borderRadius: BorderRadius.circular(4),
+                              child: Image.memory(
+                                file.bytes,
+                                width: 24,
+                                height: 24,
+                                fit: BoxFit.cover,
+                                cacheWidth: 48,
+                                errorBuilder: (_, _, _) =>
+                                    const Icon(Icons.image_outlined),
+                              ),
+                            )
+                          : Icon(
+                              file.mime.startsWith('audio/')
+                                  ? Icons.audio_file_outlined
+                                  : file.mime.startsWith('video/')
+                                  ? Icons.video_file_outlined
+                                  : Icons.attach_file,
+                              size: 17,
+                            ),
+                      label: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 160),
+                        child: Text(file.name, overflow: TextOverflow.ellipsis),
                       ),
-                      const SizedBox(width: 4),
-                      const Text('Markdown'),
-                    ],
-                  ),
-                ),
-                TextButton(
-                  onPressed: () =>
-                      changeMode(mode == 'Preview' ? editMode : 'Preview'),
-                  child: const Text('Preview'),
-                ),
-              ],
+                      onDeleted: canAttach
+                          ? () => widget.attachments!.remove(file)
+                          : null,
+                    ),
+                ],
+              ),
             ),
-          ),
-        ),
-        if (extended && mode == 'Markdown')
-          const Text(
-            'This draft uses extended Markdown. Edit its source to preserve all formatting.',
-          ),
-        if (mode == 'Write') ...[
-          Semantics(
-            label: widget.label,
-            textField: true,
-            child: CallbackShortcuts(
-              bindings: {
-                for (final meta in [false, true]) ...{
-                  SingleActivator(
-                    LogicalKeyboardKey.keyB,
-                    control: !meta,
-                    meta: meta,
-                  ): () =>
-                      format(q.Attribute.bold),
-                  SingleActivator(
-                    LogicalKeyboardKey.keyI,
-                    control: !meta,
-                    meta: meta,
-                  ): () =>
-                      format(q.Attribute.italic),
-                  SingleActivator(
-                    LogicalKeyboardKey.keyX,
-                    control: !meta,
-                    meta: meta,
-                    shift: true,
-                  ): () =>
-                      format(q.Attribute.strikeThrough),
-                  if (widget.onSubmit != null)
-                    SingleActivator(
-                      LogicalKeyboardKey.enter,
-                      control: !meta,
-                      meta: meta,
-                    ): widget.onSubmit!,
-                },
-              },
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.surfaceContainerLowest,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: q.QuillEditor(
-                  controller: editor,
-                  focusNode: focus,
-                  scrollController: scroll,
-                  config: q.QuillEditorConfig(
-                    editorKey: editorKey,
-                    onKeyPressed: (event, _) => submitKey(event),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
                     minHeight: widget.minHeight,
                     maxHeight: widget.maxHeight,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 8,
+                  ),
+                  child: CallbackShortcuts(
+                    bindings: {
+                      if (!kIsWeb && canAttach)
+                        for (final meta in [false, true])
+                          SingleActivator(
+                            LogicalKeyboardKey.keyV,
+                            control: !meta,
+                            meta: meta,
+                          ): paste,
+                    },
+                    child: MarkdownShortcuts(
+                      controller: editor,
+                      onSubmit: widget.enabled ? widget.onSubmit : null,
+                      sendOnEnter: desktopSend && widget.enabled,
+                      child: Semantics(
+                        label: widget.label,
+                        child: TextField(
+                          controller: editor,
+                          focusNode: focus,
+                          enabled: widget.enabled,
+                          minLines: widget.compact ? 1 : 5,
+                          maxLines: null,
+                          maxLength: widget.maxLength,
+                          keyboardType: TextInputType.multiline,
+                          textInputAction: TextInputAction.newline,
+                          decoration: InputDecoration(
+                            labelText: widget.compact ? null : widget.label,
+                            hintText: widget.hint,
+                            counterText: '',
+                            contentPadding: const EdgeInsets.symmetric(
+                              vertical: 9,
+                              horizontal: 6,
+                            ),
+                            border: InputBorder.none,
+                            filled: false,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                          ),
+                          contentInsertionConfiguration: canAttach
+                              ? ContentInsertionConfiguration(
+                                  onContentInserted: (content) {
+                                    final bytes = content.data;
+                                    if (bytes == null) return;
+                                    final extension = content.mimeType
+                                        .split('/')
+                                        .last
+                                        .replaceAll(
+                                          RegExp(r'[^a-zA-Z0-9]'),
+                                          '',
+                                        );
+                                    unawaited(
+                                      import(
+                                        () async => [
+                                          ComposerFile(
+                                            'Sticker.$extension',
+                                            content.mimeType,
+                                            bytes,
+                                            sticker: true,
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                  },
+                                )
+                              : null,
+                          contextMenuBuilder: !kIsWeb && canAttach
+                              ? (context, state) {
+                                  final buttons = state.contextMenuButtonItems;
+                                  var hasPaste = false;
+                                  final updated = [
+                                    for (final button in buttons)
+                                      if (button.type ==
+                                          ContextMenuButtonType.paste)
+                                        (() {
+                                          hasPaste = true;
+                                          return button.copyWith(
+                                            onPressed: () {
+                                              ContextMenuController.removeAny();
+                                              unawaited(paste(state));
+                                            },
+                                          );
+                                        })()
+                                      else
+                                        button,
+                                  ];
+                                  if (!hasPaste) {
+                                    updated.add(
+                                      ContextMenuButtonItem(
+                                        type: ContextMenuButtonType.paste,
+                                        onPressed: () {
+                                          ContextMenuController.removeAny();
+                                          unawaited(paste(state));
+                                        },
+                                      ),
+                                    );
+                                  }
+                                  return AdaptiveTextSelectionToolbar.buttonItems(
+                                    anchors: state.contextMenuAnchors,
+                                    buttonItems: updated,
+                                  );
+                                }
+                              : (context, state) =>
+                                    AdaptiveTextSelectionToolbar.editableText(
+                                      editableTextState: state,
+                                    ),
+                        ),
+                      ),
                     ),
-                    placeholder: widget.hint,
-                    onLaunchUrl: (value) => openContentLink(context, value),
                   ),
                 ),
               ),
-            ),
+              if (importing)
+                const SizedBox.square(
+                  dimension: 24,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              else
+                IconButton(
+                  tooltip: 'Attach files',
+                  onPressed: widget.enabled
+                      ? widget.onAttach ?? mediaMenu
+                      : null,
+                  icon: const Icon(Icons.add_circle_outline),
+                ),
+            ],
           ),
-        ] else if (mode == 'Markdown') ...[
-          MarkdownShortcuts(
-            controller: widget.controller,
-            onSubmit: widget.onSubmit,
-            sendOnEnter: desktopSend && widget.enabled,
-            child: TextField(
-              controller: widget.controller,
-              enabled: widget.enabled,
-              minLines: widget.minHeight >= 100 ? 5 : 1,
-              maxLines: widget.minHeight >= 100 ? 12 : 4,
-              maxLength: widget.maxLength,
-              decoration: InputDecoration(
-                labelText: widget.label,
-                hintText: widget.hint,
-                counterText: '',
-              ),
-            ),
-          ),
-        ] else
-          ConstrainedBox(
-            constraints: BoxConstraints(
-              minHeight: widget.minHeight,
-              maxHeight: widget.maxHeight,
-            ),
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(12),
-              child: RichBody(widget.controller.text),
-            ),
-          ),
-        if (state.errorText != null)
-          Text(
-            state.errorText!,
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
-          ),
-      ],
+        ],
+      ),
     ),
   );
 }

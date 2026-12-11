@@ -59,6 +59,13 @@ internal object StorePush {
         if (issuer != BrokerProtocol.ISSUER || subject.isNullOrBlank() || fingerprint(c) == null) { clear(c); return }
         if (prefs(c).getString("subject", null) != subject) clear(c)
         check(prefs(c).edit().putString("subject", subject).putString("session", fingerprint(c)).commit())
+        if (Build.VERSION.SDK_INT >= 30) {
+            val manager = c.getSystemService(NotificationManager::class.java)
+            // Older versions promoted the generic alert to a conversation before preview.
+            manager.activeNotifications.filter { it.tag?.startsWith("river:room:") == true &&
+                it.notification.bubbleMetadata != null && it.notification.publicVersion == null
+            }.forEach { manager.cancel(it.tag, it.id) }
+        }
     }
     @Synchronized fun clear(c: Context) {
         c.getSystemService(NotificationManager::class.java).activeNotifications.filter { it.tag?.startsWith("river:") == true }.forEach { c.getSystemService(NotificationManager::class.java).cancel(it.tag, it.id) }
@@ -124,12 +131,16 @@ internal object StorePush {
         builder.setSmallIcon(R.drawable.ic_notification).setContentTitle("River")
             .setContentText("New conversation activity").setContentIntent(open).setAutoCancel(true).setOnlyAlertOnce(false)
             .setCategory(Notification.CATEGORY_MESSAGE).setVisibility(Notification.VISIBILITY_PRIVATE)
-        ConversationBubbles.decorate(c, builder, subject, room)
-        manager.notify("river:$key", 1, builder.build())
+        // Keep a real, opened bubble attached while its next preview is resolved.
+        // An unresolved notification may appear in the shade, never as a bubble.
+        val existing = manager.activeNotifications.firstOrNull { it.tag == "river:$key" && it.id == 1 }?.notification
+        val existingBubble = Build.VERSION.SDK_INT >= 30 && existing?.publicVersion != null &&
+            existing.flags and Notification.FLAG_BUBBLE != 0
+        if (!existingBubble) manager.notify("river:$key", 1, builder.build())
         val pendingKey = "pending:" + digest(room.toByteArray())
         val ticket = JSONObject().put("subject", subject).put("room_id", room).put("event_id", event)
             .put("sequence", sequence).put("session", fingerprint(c)).put("nonce", java.util.UUID.randomUUID().toString())
-            .put("created", System.currentTimeMillis())
+            .put("created", System.currentTimeMillis()).put("alerted", !existingBubble)
         val editor = p.edit().putLong(key, sequence).putString(pendingKey, ticket.toString())
         p.all.keys.filter { it.startsWith("pending:") && it != pendingKey }.drop(63).forEach { editor.remove(it) }
         if (p.all.size >= 1024) p.all.keys.filter { it.startsWith("room:") && it != key }.take(128).forEach { editor.remove(it) }
@@ -177,7 +188,7 @@ internal object StorePush {
         val sender = text("sender", 160) ?: return
         val body = text("body", 500) ?: return
         val builder = Notification.Builder.recoverBuilder(c, active.notification)
-            .setContentTitle(title).setContentText(body).setOnlyAlertOnce(true)
+            .setContentTitle(title).setContentText(body).setOnlyAlertOnce(ticket.optBoolean("alerted", true))
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion((if (Build.VERSION.SDK_INT >= 26) Notification.Builder(c, CHANNEL) else Notification.Builder(c))
                 .setSmallIcon(R.drawable.ic_notification).setContentTitle("River").setContentText("New conversation activity").build())

@@ -11,6 +11,7 @@ import 'package:river/call_chat.dart';
 import 'package:river/content_widgets.dart';
 import 'package:river/matrix_attachment_widgets.dart';
 import 'package:river/matrix_messaging.dart';
+import 'package:river/shared_files.dart';
 
 import 'matrix_api_test.dart' show RoomTransport, connected;
 import 'ui_refresh_test.dart' show ReviewRoom;
@@ -24,6 +25,17 @@ class AttachmentTransport extends RoomTransport {
     final result = await super.sync();
     (result['rooms'] as List).single['encrypted'] = encrypted;
     return result;
+  }
+
+  @override
+  Future<MatrixJson> action(MatrixJson payload) async {
+    if (payload['action'] == 'composer_upload') {
+      uploads.add((room: 'local', name: 'proof.bin', size: 3));
+      return {
+        'file': {'url': 'mxc://matrix.example/proof'},
+      };
+    }
+    return super.action(payload);
   }
 
   @override
@@ -270,7 +282,7 @@ void main() {
   );
 
   testWidgets(
-    'call chat uses Matrix and cancels a pending confirmation when the call ends',
+    'call chat stages pasted files and clears its attachment draft when the call ends',
     (tester) async {
       final engine = AttachmentTransport(), api = await connected(engine, []);
       api.calls
@@ -280,21 +292,44 @@ void main() {
       addTearDown(api.dispose);
       await tester.pumpWidget(screen(CallChatScreen(api: api, room: 'local')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Attach files'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Send'));
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(sharedFilesChannel, (call) async {
+        expect(call.method, 'paste');
+        return [
+          {
+            'name': 'proof.bin',
+            'mime': 'application/octet-stream',
+            'bytes': bytes,
+          },
+        ];
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(sharedFilesChannel, null),
+      );
+      Future<void> paste() async {
+        await tester.tap(find.byType(TextField));
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.pumpAndSettle();
+      }
+
+      await paste();
+      expect(find.text('proof.bin'), findsOneWidget);
+      expect(engine.uploads, isEmpty);
+      await tester.tap(find.byTooltip('Send message'));
       await tester.pumpAndSettle();
       expect(engine.uploads, hasLength(1));
-      await tester.tap(find.byTooltip('Attach files'));
-      await tester.pumpAndSettle();
+      await paste();
+      expect(find.text('proof.bin'), findsOneWidget);
       api.calls
         ..room = null
         ..chat = null
         ..changed();
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Send'));
-      await tester.pumpAndSettle();
       expect(engine.uploads, hasLength(1));
+      expect(find.text('proof.bin'), findsNothing);
       expect(
         find.text('Join the call to read and send messages here.'),
         findsOneWidget,

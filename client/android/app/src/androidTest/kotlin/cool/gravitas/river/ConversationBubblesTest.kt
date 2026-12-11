@@ -40,6 +40,17 @@ class ConversationBubblesTest {
         .put("kind", "matrix.event").put("issuer", "https://gravitas.cool").put("subject", subject)
         .put("room_id", target).put("event_id", "$" + sequence).put("sequence", sequence).toString())
 
+    private fun deliverPreview(sequence: Long, expected: Int, target: String = room, title: String = "Friends") {
+        instrumentation.runOnMainSync {
+            deliver(sequence, target)
+            val ticket = StorePush.pending(c).single { it.getString("room_id") == target }
+            await { notifications().size == expected }
+            StorePush.enrich(c, ticket, mapOf("title" to title, "sender" to "Bob", "body" to "Hello"))
+            StorePush.finishPreview(c, ticket)
+        }
+        await { notifications().any { it.notification.shortcutId == ConversationBubbles.id(subject, target) } }
+    }
+
     @Before fun setup() {
         org.junit.Assume.assumeTrue(Build.VERSION.SDK_INT >= 30)
         StorePush.clear(c)
@@ -60,9 +71,13 @@ class ConversationBubblesTest {
         await { notifications().isEmpty() }
     }
 
-    @Test fun publishesPrivateConversationMetadataAndDistinctShortcuts() {
-        deliver(10)
+    @Test fun createsOnlyNamedBubblesAndKeepsShortcutsDistinct() {
+        deliver(9)
         await { notifications().size == 1 }
+        assertNull(notifications().single().notification.bubbleMetadata)
+        assertTrue(c.getSystemService(ShortcutManager::class.java).dynamicShortcuts.isEmpty())
+
+        deliverPreview(10, 1)
         val notification = notifications().single().notification
         val id = ConversationBubbles.id(subject, room)
         assertEquals(id, notification.shortcutId)
@@ -71,14 +86,25 @@ class ConversationBubblesTest {
         assertEquals(Notification.MessagingStyle::class.java.name, notification.extras.getString("android.template"))
         val shortcut = c.getSystemService(ShortcutManager::class.java).dynamicShortcuts.single { it.id == id }
         assertTrue(shortcut.isDynamic)
-        assertEquals("River conversation", shortcut.shortLabel)
+        assertEquals("Friends", shortcut.shortLabel)
         assertEquals(BubbleActivity::class.java.name, shortcut.intent!!.component!!.className)
         assertEquals(room, shortcut.intent!!.getStringExtra("room_id"))
         assertEquals(subject, shortcut.intent!!.getStringExtra("subject"))
         assertNotEquals(id, ConversationBubbles.id("another-account", room))
-        deliver(11, "!second:gravitas.cool")
-        await { notifications().size == 2 }
+        deliverPreview(11, 2, "!second:gravitas.cool", "Project chat")
         assertEquals(2, notifications().map { it.notification.shortcutId }.toSet().size)
+    }
+
+    @Test fun bindingDismissesAnOldGenericBubble() {
+        deliver(10)
+        await { notifications().size == 1 }
+        val alert = notifications().single()
+        val legacy = Notification.Builder.recoverBuilder(c, alert.notification)
+        ConversationBubbles.decorate(c, legacy, subject, room, "River conversation", "Conversation", "New conversation activity")
+        manager.notify(alert.tag, alert.id, legacy.build())
+        await { notifications().singleOrNull()?.notification?.bubbleMetadata != null }
+        StorePush.bind(c, "https://gravitas.cool", subject)
+        await { notifications().isEmpty() }
     }
 
     @Test fun readingKeepsAnAllowedBubbleButDismissesAnOrdinaryAlert() {
@@ -87,8 +113,11 @@ class ConversationBubblesTest {
         StorePush.read(c, room)
         await { notifications().isEmpty() }
         shell("cmd notification set_bubbles ${c.packageName} 1")
-        deliver(11)
+        deliverPreview(11, 1)
         await { (notifications().singleOrNull()?.notification?.flags ?: 0) and Notification.FLAG_BUBBLE != 0 }
+        val bubble = notifications().single().notification
+        deliver(12)
+        assertEquals(bubble.shortcutId, notifications().single().notification.shortcutId)
         assertTrue(notifications().single().notification.flags and Notification.FLAG_BUBBLE != 0)
         StorePush.read(c, room)
         assertEquals(1, notifications().size)

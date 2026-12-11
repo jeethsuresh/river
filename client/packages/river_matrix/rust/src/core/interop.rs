@@ -12,6 +12,7 @@ use matrix_sdk::{
             uiaa,
         },
         events::StateEventType,
+        serde::Base64,
     },
 };
 use serde_json::{Value, json};
@@ -303,6 +304,44 @@ async fn federated_round_trip(host: &MatrixCore, joiner: &MatrixCore, room: &Roo
         );
         assert_encrypted_wire_event(sender, room, &attachment, filename).await?;
         assert_encrypted_wire_event(recipient, room, &attachment, filename).await?;
+
+        // The composer prepares media separately so it can attach the same
+        // encrypted source to messages, stickers, threads, and River posts.
+        let encoded: Base64 = Base64::new(bytes.clone());
+        let upload: Value = serde_json::from_str(
+            &sender
+                .action(
+                    json!({
+                        "action": "composer_upload",
+                        "bytes": encoded,
+                        "mime": "text/plain",
+                        "encrypted": true,
+                    })
+                    .to_string(),
+                )
+                .await?,
+        )?;
+        assert!(upload["url"].is_null());
+        let name = "from-the-composer.txt";
+        let result: Value = serde_json::from_str(
+            &sender
+                .send(
+                    room_id.clone(),
+                    "m.room.message".into(),
+                    json!({"msgtype": "m.file", "body": name, "file": upload["file"]}).to_string(),
+                    uuid::Uuid::new_v4().to_string(),
+                )
+                .await?,
+        )?;
+        let media_event = EventId::parse(
+            result["event_id"].as_str().context("Missing composer event")?,
+        )?;
+        let received = decrypted_event(recipient, room, &media_event).await?;
+        assert_encrypted_wire_event(recipient, room, &media_event, name).await?;
+        assert_eq!(
+            recipient.download_attachment(received["content"].to_string()).await?,
+            bytes
+        );
     }
 
     joiner
