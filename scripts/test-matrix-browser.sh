@@ -12,9 +12,14 @@ bash "$root/scripts/build-river-web.sh" --release --no-pub --no-web-resources-cd
 # Only a local test page is served. The browser never connects to production.
 python3 -m http.server 18791 --bind 127.0.0.1 --directory "$output/web" > "$output/http.log" 2>&1 &
 server_pid=$!
-for attempt in $(seq 1 30); do
-  if curl -fsS http://127.0.0.1:18791/ > /dev/null; then break; fi
-  sleep 0.1
-done
-MATRIX_OFFLINE_SERVER_PID="$server_pid" "${DART_EXECUTABLE:-dart}" "$root/client/tool/matrix_browser_driver.dart" \
-  "${CHROME_EXECUTABLE:-chromium}" '' http://127.0.0.1:18791/ smoke
+if ! curl --fail --silent --show-error --retry 10 --retry-connrefused --max-time 2 \
+  http://127.0.0.1:18791/ > /dev/null; then
+  echo "The Matrix smoke test HTTP server did not become ready" >&2
+  cat "$output/http.log" >&2
+  exit 1
+fi
+if ! MATRIX_OFFLINE_SERVER_PID="$server_pid" "${DART_EXECUTABLE:-dart}" "$root/client/tool/matrix_browser_driver.dart" \
+  "${CHROME_EXECUTABLE:-chromium}" '' http://127.0.0.1:18791/ smoke; then
+  tail -n 50 "$output/http.log" >&2
+  exit 1
+fi
