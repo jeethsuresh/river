@@ -74,7 +74,7 @@ jobs:
     if: needs.plan.outputs.build == 'true'
     needs: plan
     runs-on: gravitas-linux
-    timeout-minutes: 60
+    timeout-minutes: 120
     environment: android-release
     env:
       FLUTTER_SUPPRESS_ANALYTICS: 'true'

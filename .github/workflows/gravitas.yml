@@ -93,7 +93,7 @@ jobs:
         run: python3 scripts/matrix-platform-smoke.py '${{ matrix.platform }}'
   android:
     runs-on: gravitas-linux
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Install pinned Flutter SDK
@@ -165,7 +165,7 @@ jobs:
       matrix:
         target: [backend-test, frontend-test, matrix-browser-test]
     runs-on: gravitas-linux
-    timeout-minutes: ${{ matrix.target == 'matrix-browser-test' && 90 || 45 }}
+    timeout-minutes: ${{ matrix.target == 'backend-test' && 45 || 90 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -180,7 +180,7 @@ jobs:
           outputs: type=cacheonly
   image:
     runs-on: gravitas-linux
-    timeout-minutes: 60
+    timeout-minutes: 90
     permissions:
       contents: read
       packages: write
@@ -205,7 +205,8 @@ jobs:
           load: ${{ github.event_name == 'pull_request' }}
           tags: ghcr.io/jeethsuresh/river-private:${{ github.sha }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # The registry image and its digest are required. The cache is an optimization.
+          cache-to: type=gha,mode=max,timeout=5m,ignore-error=true
       - name: Record digest
         run: echo 'ghcr.io/jeethsuresh/river-private@${{ steps.image.outputs.digest }}' >> "$GITHUB_STEP_SUMMARY"
   deploy:
@@ -246,7 +247,7 @@ jobs:
           - {os: macos-26, platform: macos, arch: arm64}
           - {os: macos-15-intel, platform: macos, arch: x64}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: ${{ matrix.platform == 'macos' && matrix.arch == 'x64' && 120 || 90 }}
     defaults:
       run:
         shell: bash

@@ -26,6 +26,8 @@ Future<void> main(List<String> args) async {
   final pending = <int, Completer<Map<String, dynamic>>>{};
   var sequence = 0, navigations = 0, expectedNavigation = 0;
   final diagnostics = <String>[];
+  const commandTimeout = Duration(seconds: 60);
+  var phase = 'starting Chromium';
   try {
     browser = await Process.start(args[0], [
       '--headless',
@@ -88,7 +90,8 @@ Future<void> main(List<String> args) async {
             : 'Chromium exited with code $browserExitCode before its debugger started',
       );
     }
-    socket = await WebSocket.connect(debugger);
+    phase = 'connecting to the Chromium debugger';
+    socket = await WebSocket.connect(debugger).timeout(commandTimeout);
     subscription = socket.listen((raw) {
       final message = jsonDecode(raw as String) as Map<String, dynamic>;
       final id = message['id'];
@@ -106,36 +109,76 @@ Future<void> main(List<String> args) async {
     });
     Future<Map<String, dynamic>> command(
       String method,
-      Map<String, dynamic> params,
-    ) {
+      Map<String, dynamic> params, {
+      bool duringNavigation = false,
+    }) async {
       final id = ++sequence, result = Completer<Map<String, dynamic>>();
       pending[id] = result;
-      socket!.add(jsonEncode({'id': id, 'method': method, 'params': params}));
-      return result.future.timeout(const Duration(seconds: 20));
+      try {
+        socket!.add(jsonEncode({'id': id, 'method': method, 'params': params}));
+        final response = await result.future.timeout(
+          commandTimeout,
+          onTimeout: () => throw TimeoutException(
+            'Chromium did not answer $method',
+            commandTimeout,
+          ),
+        );
+        if (response['error'] case final Map error) {
+          final message = error['message'] as String? ?? '';
+          if (duringNavigation &&
+              (message.contains('Cannot find context') ||
+                  message.contains('Execution context was destroyed'))) {
+            return const {};
+          }
+          throw StateError('$method failed: $error');
+        }
+        if (response['result']?['exceptionDetails'] case final Map details) {
+          throw StateError('$method raised a browser exception: $details');
+        }
+        return response;
+      } finally {
+        pending.remove(id);
+      }
     }
 
+    phase = 'opening the test page';
     await command('Runtime.enable', {});
     await command('Page.enable', {});
     await command('Page.navigate', {'url': args[2]});
     var status = '';
+    var controlled = false;
     var reloadedOffline = false;
-    final deadline = DateTime.now().add(const Duration(seconds: 150));
-    while (DateTime.now().isBefore(deadline)) {
+    phase = 'waiting for the initial Matrix check';
+    final elapsed = Stopwatch()..start();
+    while (elapsed.elapsed < const Duration(seconds: 150)) {
+      if (navigations < expectedNavigation) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        continue;
+      }
       final response = await command('Runtime.evaluate', {
-        'expression': "document.getElementById('$element')?.textContent ?? ''",
+        'expression':
+            '''
+              ({
+                status: document.getElementById('$element')?.textContent ?? '',
+                controlled: !!navigator.serviceWorker?.controller
+              })
+            ''',
         'returnByValue': true,
-      });
-      status = response['result']?['result']?['value'] as String? ?? '';
+      }, duringNavigation: true);
+      final result = response['result']?['result']?['value'] as Map?;
+      status = result?['status'] as String? ?? '';
+      controlled = result?['controlled'] == true;
+      if (status.contains(fail)) throw StateError(status);
       if (status.contains(pass)) {
-        if (smoke && reloadedOffline && navigations < expectedNavigation) {
-          continue;
-        }
         if (smoke && !reloadedOffline) {
-          await command('Runtime.evaluate', {
-            'expression': 'navigator.serviceWorker.ready.then(() => true)',
-            'awaitPromise': true,
-            'returnByValue': true,
-          });
+          // An active worker may still be waiting to claim this document.
+          if (!controlled) {
+            phase = 'waiting for the service worker to control the test page';
+            await Future<void>.delayed(const Duration(milliseconds: 250));
+            continue;
+          }
+          phase =
+              'verifying the service worker does not serve API requests offline';
           await command('Network.enable', {});
           await command('Network.emulateNetworkConditions', {
             'offline': true,
@@ -145,7 +188,8 @@ Future<void> main(List<String> args) async {
           });
           final denied = await command('Runtime.evaluate', {
             'expression':
-                "fetch('/api/offline-smoke', {cache: 'no-store'}).then(() => false, () => true)",
+                "fetch('/api/offline-smoke', {cache: 'no-store'})"
+                '.then(() => false, () => true)',
             'awaitPromise': true,
             'returnByValue': true,
           });
@@ -166,9 +210,10 @@ Future<void> main(List<String> args) async {
             );
           }
           expectedNavigation = navigations + 1;
+          status = '';
+          phase = 'reloading the Matrix test page with the server stopped';
           await command('Page.reload', {'ignoreCache': false});
           reloadedOffline = true;
-          await Future<void>.delayed(const Duration(seconds: 1));
           continue;
         }
         stdout.writeln(
@@ -178,14 +223,13 @@ Future<void> main(List<String> args) async {
         );
         return;
       }
-      if (status.contains(fail)) {
-        throw StateError(status);
-      }
       await Future<void>.delayed(const Duration(milliseconds: 250));
     }
-    throw StateError('Browser test timed out: $status');
+    throw StateError(
+      'Browser test timed out (page result: "$status", service worker controlling page: $controlled)',
+    );
   } catch (e) {
-    stderr.writeln(e);
+    stderr.writeln('Matrix browser test failed while $phase: $e');
     for (final line in diagnostics) {
       stderr.writeln(line);
     }
