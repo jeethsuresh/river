@@ -106,7 +106,7 @@ with (output / 'emulator.log').open('w') as log:
             bubbles = device('shell', 'am', 'instrument', '-w', '-r', '-e', 'class',
                              'cool.gravitas.river.ConversationBubblesTest',
                              package + '.test/androidx.test.runner.AndroidJUnitRunner', timeout=180)
-            assert 'OK (3 tests)' in bubbles and 'FAILURES' not in bubbles, bubbles
+            assert 'OK (4 tests)' in bubbles and 'FAILURES' not in bubbles, bubbles
             print('ANDROID BUBBLES PASS shortcuts, read preservation, shared Flutter engine', flush=True)
             device('shell', 'am', 'force-stop', package)
             device('shell', 'pm', 'clear', package)
