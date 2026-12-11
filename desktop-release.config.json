@@ -2,14 +2,15 @@
   "name": "River",
   "directory": "client",
   "engine": "flutter",
-  "version": "0.16.9",
-  "versionCode": 16009,
+  "version": "0.16.10",
+  "versionCode": 16010,
   "flutterVersion": "3.47.7",
   "flutterRevision": "abaf9c523780a608bd46686fd5e53740a07077f8",
   "defines": [],
   "changes": [
-    "Fixed freezes when messages or posts contain ordinary web links.",
-    "Long links with repeated punctuation no longer stall image preview parsing."
+    "The composer formats Markdown as you type and keeps the attachment menu beside the draft.",
+    "Paste images and files from the clipboard into chats, discussions and posts.",
+    "Copy and paste draft text and keep typing the next message while the previous one sends."
   ],
   "schemaVersion": 1,
   "slug": "river",

@@ -13,7 +13,7 @@ import android.net.Uri
 import android.os.Build
 import java.security.MessageDigest
 
-/** Adds conversation UI using generic text or content decrypted on this device. */
+/** Adds conversation UI only after River obtains a local notification preview. */
 internal object ConversationBubbles {
     private const val PREFIX = "river-conversation:"
 
@@ -26,7 +26,7 @@ internal object ConversationBubbles {
             .putExtra("subject", subject).putExtra("room_id", room)
 
     fun decorate(c: Context, builder: Notification.Builder, subject: String, room: String,
-        title: String = "River conversation", sender: String = "Conversation", body: String = "New conversation activity") {
+        title: String, sender: String, body: String) {
         // Android 11 introduced the user-facing conversation bubble controls.
         if (Build.VERSION.SDK_INT < 30) return
         val shortcutId = id(subject, room)
@@ -50,8 +50,8 @@ internal object ConversationBubbles {
             (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
         val open = PendingIntent.getActivity(c, 0, intent(c, subject, room), flags)
         builder.setStyle(Notification.MessagingStyle(Person.Builder().setName("You").build())
-            .setConversationTitle(if (title == "River conversation") null else title)
-            .setGroupConversation(title != "River conversation")
+            .setConversationTitle(title)
+            .setGroupConversation(true)
             .addMessage(body, System.currentTimeMillis(), person))
             .setShortcutId(shortcutId)
             .setBubbleMetadata(Notification.BubbleMetadata.Builder(open, icon).setDesiredHeight(640).build())

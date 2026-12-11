@@ -35,6 +35,7 @@ open class MainActivity : GravitasFlutterActivity() {
         // the detached Flutter view only when this document is shown again.
     }
     private var notifications: MethodChannel? = null
+    private var sharedFiles: MethodChannel? = null
     private var permissionReply: MethodChannel.Result? = null
     private fun notificationOpen(consume: Boolean = true): Map<String, String>? {
         if (intent?.action != StorePush.OPEN) return null
@@ -46,6 +47,7 @@ open class MainActivity : GravitasFlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (SharedFiles.isShare(intent)) sharedFiles?.invokeMethod("received", null)
         if (notifications != null) notificationOpen(false)?.let { notifications?.invokeMethod("opened", it) }
     }
     override fun onResume() {
@@ -55,6 +57,7 @@ open class MainActivity : GravitasFlutterActivity() {
         // route again even if another conversation used the engine meanwhile.
         if (this is BubbleActivity && intent.hasExtra("room_id")) intent.action = StorePush.OPEN
         notificationOpen(false)?.let { notifications?.invokeMethod("opened", it) }
+        if (SharedFiles.isShare(intent)) sharedFiles?.invokeMethod("received", null)
     }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
@@ -72,6 +75,32 @@ open class MainActivity : GravitasFlutterActivity() {
     }
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        sharedFiles = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "cool.gravitas.river/shared-files").also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "takeShare" -> {
+                            val incoming = intent
+                            if (!SharedFiles.isShare(incoming)) {
+                                result.success(emptyList<Any>())
+                            } else {
+                                val uris = try { SharedFiles.fromIntent(incoming) } finally {
+                                    incoming.action = null
+                                    incoming.clipData = null
+                                    incoming.removeExtra(Intent.EXTRA_STREAM)
+                                }
+                                if (uris.isEmpty()) result.error("shared_files", "No files were shared.", null)
+                                else SharedFiles.read(applicationContext, uris, result)
+                            }
+                        }
+                        "paste" -> SharedFiles.read(applicationContext, SharedFiles.fromClipboard(this), result)
+                        else -> result.notImplemented()
+                    }
+                } catch (_: Exception) {
+                    result.error("shared_files", "River could not read the shared files.", null)
+                }
+            }
+        }
         notifications = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "cool.gravitas.river/notifications").also { channel ->
             channel.setMethodCallHandler { call, result ->
                 try {

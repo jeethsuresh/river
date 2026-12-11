@@ -3,6 +3,7 @@ import 'gravitas_navigation.dart';
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -16,6 +17,8 @@ import 'package:flutter/services.dart';
 
 import 'matrix_attachment_widgets.dart';
 import 'rich_composer.dart';
+import 'composer_attachments.dart';
+import 'composer_media_download.dart';
 import 'media.dart';
 import 'media_widgets.dart';
 import 'river_feedback.dart';
@@ -143,16 +146,77 @@ class EntryPreview extends StatelessWidget {
 }
 
 class RichBody extends StatelessWidget {
-  const RichBody(this.body, {super.key});
+  const RichBody(this.body, {super.key, this.app});
+  final RiverApi? app;
   final String body;
+  List<Object> get blocks {
+    final pieces = <Object>[], buffer = <String>[];
+    final lines = body.split('\n');
+    final boundary = RegExp(r'^ {0,3}(`{3,}|~{3,})(.*)$');
+    String? fence;
+    for (final (i, line) in lines.indexed) {
+      final match = boundary.firstMatch(line);
+      if (match != null) {
+        if (fence == null) {
+          fence = match[1];
+        } else if (match[1]!.startsWith(fence) && match[2]!.trim().isEmpty) {
+          fence = null;
+        }
+      }
+      final attachment =
+          fence == null &&
+              (i == 0 || lines[i - 1].trim().isEmpty) &&
+              (i == lines.length - 1 || lines[i + 1].trim().isEmpty)
+          ? composerFileFromMarkdown(line)
+          : null;
+      if (attachment != null) {
+        if (buffer.any((line) => line.isNotEmpty)) {
+          pieces.add(buffer.join('\n'));
+        }
+        buffer.clear();
+        pieces.add(attachment);
+      } else {
+        buffer.add(line);
+      }
+    }
+    if (buffer.any((line) => line.isNotEmpty)) pieces.add(buffer.join('\n'));
+    return pieces;
+  }
+
   @override
-  Widget build(BuildContext context) => Align(
+  Widget build(BuildContext context) {
+    final chunks = blocks;
+    if (chunks.length == 1 && chunks.single is String) {
+      return markdown(context, chunks.single as String);
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final block in chunks)
+          if (block is String)
+            markdown(context, block)
+          else if (app != null && block is Json)
+            MatrixAttachmentCard(
+              key: ValueKey((block['file'] as Json)['url']),
+              app: app!,
+              content: block,
+              sticker: block['sticker'] == true,
+              compact: true,
+            )
+          else if (block is Json)
+            Text(block['body'] as String),
+      ],
+    );
+  }
+
+  Widget markdown(BuildContext context, String text) => Align(
     alignment: Alignment.topLeft,
     child: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 880),
       child: SelectionArea(
         child: MarkdownBody(
-          data: body,
+          data: text,
           styleSheet: MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
             p: contentBodyStyle,
             a: contentBodyStyle.copyWith(
@@ -191,10 +255,12 @@ class ReactionBar extends StatefulWidget {
     required this.summary,
     required this.change,
     this.enabled = true,
+    this.app,
   });
   final List<Json> summary;
   final Future<void> Function(String emoji, bool active) change;
   final bool enabled;
+  final RiverApi? app;
   @override
   State<ReactionBar> createState() => _ReactionBarState();
 }
@@ -238,44 +304,40 @@ class _ReactionBarState extends State<ReactionBar> {
   }
 
   Future<void> choose() async {
-    final emoji = await showModalBottomSheet<String>(
+    final app = widget.app, account = widget.app?.accountKey;
+    final picked = await showModalBottomSheet<Object>(
       context: context,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              TextButton.icon(
-                icon: const Icon(Icons.auto_awesome_outlined),
-                label: const Text('Sticker reaction'),
-                onPressed: () async {
-                  final url = await chooseSticker(ctx);
-                  if (url != null && ctx.mounted) {
-                    Navigator.pop(ctx, '$stickerReactionPrefix$url');
-                  }
-                },
-              ),
-              for (final e in reactionEmojis)
-                Semantics(
-                  label: 'React $e',
-                  button: true,
-                  child: InkWell(
-                    onTap: () => Navigator.pop(ctx, e),
-                    borderRadius: BorderRadius.circular(12),
-                    child: Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: Text(e, style: const TextStyle(fontSize: 26)),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
+      isScrollControlled: true,
+      builder: (context) =>
+          _ReactionPopover(keyboardStickers: app?.matrixConnected == true),
     );
-    if (emoji != null && mounted) await react(emoji);
+    if (!mounted || account != app?.accountKey) return;
+    if (picked is String) {
+      await react(picked);
+    } else if (picked is ComposerFile &&
+        app != null &&
+        !busy &&
+        widget.enabled) {
+      setState(() => busy = true);
+      String? key;
+      try {
+        final result = await app.uploadComposerFile(picked, encrypted: false);
+        final media = mxcUri(result['url'])!;
+        final url = app.uri(
+          '/api/public/attachment/${media.authority}/${media.pathSegments.single}',
+        );
+        key = '$stickerReactionPrefix$url';
+      } catch (e) {
+        if (mounted && account == app.accountKey) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text('$e')));
+        }
+      } finally {
+        if (mounted) setState(() => busy = false);
+      }
+      if (key != null && mounted && account == app.accountKey) await react(key);
+    }
   }
 
   @override
@@ -290,6 +352,10 @@ class _ReactionBarState extends State<ReactionBar> {
             final selected = r['mine'] == true || r['active'] == true;
             final reaction = r['key'] as String;
             final sticker = stickerReactionUrl(reaction);
+            final matrixSticker = widget.app == null || sticker == null
+                ? null
+                : reactionMatrixUri(widget.app!, sticker);
+
             return Semantics(
               key: ValueKey('reaction-$reaction'),
               selected: selected,
@@ -334,7 +400,12 @@ class _ReactionBarState extends State<ReactionBar> {
                               signal: confirmedEmoji == reaction
                                   ? confirmedSignal
                                   : 0,
-                              child: sticker != null
+                              child: matrixSticker != null
+                                  ? _MatrixReactionSticker(
+                                      app: widget.app!,
+                                      url: matrixSticker,
+                                    )
+                                  : sticker != null
                                   ? StickerImage(
                                       image: NetworkImage(
                                         mediaFetchUrl(sticker),
@@ -373,6 +444,149 @@ class _ReactionBarState extends State<ReactionBar> {
         icon: const Icon(Icons.add_reaction_outlined, size: 18),
       ),
     ],
+  );
+}
+
+class _ReactionPopover extends StatefulWidget {
+  const _ReactionPopover({required this.keyboardStickers});
+  final bool keyboardStickers;
+
+  @override
+  State<_ReactionPopover> createState() => _ReactionPopoverState();
+}
+
+class _ReactionPopoverState extends State<_ReactionPopover> {
+  ComposerFile? sticker;
+  bool keyboard = false;
+  String? error;
+
+  void insert(KeyboardInsertedContent content) {
+    final bytes = content.data;
+    if (bytes == null) return;
+    final file = ComposerFile(
+      'Sticker',
+      content.mimeType,
+      bytes,
+      sticker: true,
+    );
+    setState(() {
+      if (!file.isImage || bytes.isEmpty || bytes.length > 2 * 1024 * 1024) {
+        sticker = null;
+        error = 'Choose a sticker image up to 2 MiB.';
+      } else {
+        sticker = file;
+        error = null;
+      }
+    });
+    FocusScope.of(context).unfocus();
+  }
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    child: Padding(
+      padding: EdgeInsets.fromLTRB(
+        24,
+        20,
+        24,
+        20 + MediaQuery.viewInsetsOf(context).bottom,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                TextButton.icon(
+                  icon: const Icon(Icons.auto_awesome_outlined),
+                  label: const Text('Sticker reaction'),
+                  onPressed: () async {
+                    final url = await chooseSticker(context);
+                    if (url != null && context.mounted) {
+                      Navigator.pop(context, '$stickerReactionPrefix$url');
+                    }
+                  },
+                ),
+                if (widget.keyboardStickers &&
+                    !kIsWeb &&
+                    defaultTargetPlatform == TargetPlatform.android)
+                  TextButton.icon(
+                    icon: const Icon(Icons.keyboard_alt_outlined),
+                    label: const Text('Sticker from keyboard'),
+                    onPressed: () => setState(() => keyboard = true),
+                  ),
+                for (final emoji in reactionEmojis)
+                  Semantics(
+                    label: 'React $emoji',
+                    button: true,
+                    child: InkWell(
+                      onTap: () => Navigator.pop(context, emoji),
+                      borderRadius: BorderRadius.circular(12),
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Text(
+                          emoji,
+                          style: const TextStyle(fontSize: 26),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            if (keyboard)
+              TextField(
+                autofocus: true,
+                inputFormatters: [
+                  FilteringTextInputFormatter.deny(RegExp(r'.', dotAll: true)),
+                ],
+                decoration: InputDecoration(
+                  labelText: 'Pick a sticker on your keyboard',
+                  errorText: error,
+                ),
+                contentInsertionConfiguration: ContentInsertionConfiguration(
+                  onContentInserted: insert,
+                ),
+              ),
+            if (sticker case final file?) ...[
+              const SizedBox(height: 12),
+              StickerImage(image: MemoryImage(file.bytes), size: 72),
+              const Text('Homeservers can read sticker reactions.'),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, file),
+                child: const Text('React with sticker'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+class _MatrixReactionSticker extends StatefulWidget {
+  const _MatrixReactionSticker({required this.app, required this.url});
+  final RiverApi app;
+  final String url;
+
+  @override
+  State<_MatrixReactionSticker> createState() => _MatrixReactionStickerState();
+}
+
+class _MatrixReactionStickerState extends State<_MatrixReactionSticker> {
+  late final image = downloadComposerMedia(widget.app, {
+    'body': 'Sticker',
+    'msgtype': 'm.image',
+    'url': widget.url,
+  });
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Uint8List>(
+    future: image,
+    builder: (context, snapshot) => snapshot.hasData
+        ? StickerImage(image: MemoryImage(snapshot.data!), size: 27)
+        : const Icon(Icons.auto_awesome_outlined, size: 18),
   );
 }
 
@@ -462,6 +676,7 @@ class ContentCard extends StatelessWidget {
                 else
                   RichBody(
                     c['body'] as String? ?? '',
+                    app: app,
                     key: ValueKey('content-body-${event['event_id']}'),
                   ),
                 for (final file
@@ -514,6 +729,7 @@ class ContentCard extends StatelessWidget {
                       ),
                     ),
                     ReactionBar(
+                      app: app,
                       summary: summary,
                       enabled: app.user != null,
                       change: (emoji, active) async {
@@ -585,7 +801,9 @@ class EntryEditor extends StatefulWidget {
     required this.room,
     this.entry,
     this.kind = 'post',
+    this.initialFiles = const [],
   });
+  final List<ComposerFile> initialFiles;
   final RiverApi app;
   final String room, kind;
   final Json? entry;
@@ -594,6 +812,10 @@ class EntryEditor extends StatefulWidget {
 }
 
 class _EntryEditorState extends State<EntryEditor> {
+  late final files = AttachmentDraft(widget.initialFiles);
+  late final account = widget.app.accountKey;
+  bool get current => mounted && account == widget.app.accountKey;
+
   late final title = TextEditingController(
     text: widget.entry == null
         ? ''
@@ -622,6 +844,7 @@ class _EntryEditorState extends State<EntryEditor> {
   void dispose() {
     title.dispose();
     body.dispose();
+    files.dispose();
     super.dispose();
   }
 
@@ -631,17 +854,23 @@ class _EntryEditorState extends State<EntryEditor> {
       busy = true;
       error = null;
     });
-    final content = <String, dynamic>{
-      'version': 1,
-      'title': title.text.trim(),
-      'body': body.text.trim(),
-    };
-    final encoded = jsonEncode(content);
-    if (encoded != payload) {
-      payload = encoded;
-      txn = transactionId();
-    }
     try {
+      final markdown = await files.appendToBody(
+        widget.app,
+        body.text.trim(),
+        current: () => current,
+      );
+      if (!current) return;
+      final content = <String, dynamic>{
+        'version': 1,
+        'title': title.text.trim(),
+        'body': markdown,
+      };
+      final encoded = jsonEncode(content);
+      if (encoded != payload) {
+        payload = encoded;
+        txn = transactionId();
+      }
       final existing = widget.entry?['event_id'] as String? ?? createdEvent;
       if (isPost &&
           existing != null &&
@@ -777,6 +1006,8 @@ class _EntryEditorState extends State<EntryEditor> {
             ],
             RichComposer(
               controller: body,
+              attachments: files,
+              mediaEnabled: widget.app.matrixConnected,
               label: 'Body',
               compact: false,
               hint: 'Share an idea…',
@@ -785,7 +1016,7 @@ class _EntryEditorState extends State<EntryEditor> {
               maxHeight: 320,
               enabled: !busy,
               onSubmit: save,
-              validator: (v) => v?.trim().isNotEmpty == true
+              validator: (v) => files.isNotEmpty || v?.trim().isNotEmpty == true
                   ? null
                   : 'Write something first.',
             ),
@@ -827,15 +1058,19 @@ class ThreadScreen extends StatefulWidget {
     required this.room,
     required this.rootId,
     this.eventRoom,
+    this.initialFiles = const [],
   });
   final RiverApi app;
   final String room, rootId;
   final String? eventRoom;
+  final List<ComposerFile> initialFiles;
   @override
   State<ThreadScreen> createState() => _ThreadScreenState();
 }
 
 class _ThreadScreenState extends State<ThreadScreen> {
+  late final files = AttachmentDraft(widget.initialFiles);
+
   Json? root, parent;
   List<Json> events = [];
   String? cursor, error, payload;
@@ -861,6 +1096,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
   void dispose() {
     subscription?.cancel();
     draft.dispose();
+    files.dispose();
     scroll.dispose();
     super.dispose();
   }
@@ -950,7 +1186,13 @@ class _ThreadScreenState extends State<ThreadScreen> {
   }
 
   Future<void> send() async {
-    if (sending || root == null || draft.text.trim().isEmpty) return;
+    if (sending ||
+        root == null ||
+        (draft.text.trim().isEmpty && !files.isNotEmpty)) {
+      return;
+    }
+    final account = widget.app.accountKey;
+    bool current() => mounted && widget.app.accountKey == account;
     final body = draft.text.trim();
     final c = <String, dynamic>{
       'msgtype': 'm.text',
@@ -970,18 +1212,31 @@ class _ThreadScreenState extends State<ThreadScreen> {
     }
     setState(() => sending = true);
     try {
-      final result = await widget.app.send(
-        widget.room,
-        'm.room.message',
-        c,
-        txn,
-        eventRoom: widget.eventRoom,
-      );
+      final filesUnencrypted = files.isNotEmpty
+          ? await widget.app.sendComposerFiles(
+              widget.room,
+              files,
+              eventRoom: widget.eventRoom,
+              relation: c['m.relates_to'] as Json,
+              current: current,
+            )
+          : false;
+      if (!current()) return;
+      final result = body.isEmpty
+          ? null
+          : await widget.app.send(
+              widget.room,
+              'm.room.message',
+              c,
+              txn,
+              eventRoom: widget.eventRoom,
+            );
       if (!mounted) return;
       if (draft.text.trim() == body) draft.clear();
       setState(() {
         parent = null;
-        sentUnencrypted = result['river_encrypted'] == false;
+        sentUnencrypted =
+            filesUnencrypted || result?['river_encrypted'] == false;
       });
       await load();
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1097,6 +1352,9 @@ class _ThreadScreenState extends State<ThreadScreen> {
               Expanded(
                 child: RichComposer(
                   controller: draft,
+                  attachments: files,
+                  mediaEnabled: widget.app.matrixConnected,
+                  enabled: !sending,
                   label: 'Reply',
                   hint: 'Write a reply…',
                   onSubmit: sending ? null : send,

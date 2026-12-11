@@ -116,6 +116,10 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.notificationProvider(w, r)
 		return
 	}
+	if strings.HasPrefix(r.URL.Path, "/api/public/attachment/") {
+		s.publicAttachment(w, r)
+		return
+	}
 	switch r.URL.Path {
 	case "/.well-known/matrix/client":
 		s.matrixDiscovery(w, r)

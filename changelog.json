@@ -1,10 +1,12 @@
 {
   "schemaVersion": 1,
-  "version": "0.16.10",
-  "versionCode": 48,
+  "version": "0.16.11",
+  "versionCode": 49,
   "changes": [
-    "iPhone message notifications show message text for both encrypted and unencrypted conversations.",
-    "Encrypted notification previews are decrypted on your device before display. Missing keys or network access keep a generic alert.",
-    "Open River once after updating on iPhone to enable local notification previews."
+    "Type Markdown directly in the composer and see formatting as you type.",
+    "Paste photos, audio, videos and files into drafts, or use the Android share sheet to choose a River chat, community, discussion or post.",
+    "Insert stickers from Palette Keyboard in the composer or add them from the reaction picker.",
+    "Restore the composer’s copy and paste menu and keep text typed during a send in the next draft.",
+    "Only create Android conversation bubbles when River can show a conversation and message preview."
   ]
 }

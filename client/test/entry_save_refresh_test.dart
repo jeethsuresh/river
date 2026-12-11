@@ -63,18 +63,6 @@ void main() {
       find.widgetWithText(TextFormField, 'Title'),
       'New post',
     );
-    await tester.ensureVisible(
-      find.descendant(
-        of: find.byType(RichComposer),
-        matching: find.text('Markdown'),
-      ),
-    );
-    await tester.tap(
-      find.descendant(
-        of: find.byType(RichComposer),
-        matching: find.text('Markdown'),
-      ),
-    );
     await tester.pumpAndSettle();
     await tester.enterText(
       find.descendant(
@@ -158,18 +146,6 @@ void main() {
       await tester.enterText(
         find.widgetWithText(TextFormField, 'Title'),
         'Kept draft',
-      );
-      await tester.ensureVisible(
-        find.descendant(
-          of: find.byType(RichComposer),
-          matching: find.text('Markdown'),
-        ),
-      );
-      await tester.tap(
-        find.descendant(
-          of: find.byType(RichComposer),
-          matching: find.text('Markdown'),
-        ),
       );
       await tester.pumpAndSettle();
       await tester.enterText(

@@ -307,7 +307,6 @@ void main() {
       final app = fixture()..selected = 'Weekend plans';
       await tester.pumpWidget(RiverApp(api: app, boot: false));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Markdown'));
       await tester.pumpAndSettle();
       await tester.enterText(
         find.byType(TextField).last,

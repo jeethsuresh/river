@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show max;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -23,11 +24,13 @@ import 'river_feedback.dart';
 import 'river_design.dart';
 import 'profile_avatar.dart';
 import 'destination_widgets.dart';
-import 'matrix_attachment_widgets.dart';
 import 'matrix_setup.dart';
 import 'matrix_timeline.dart';
 import 'call_widgets.dart';
 import 'rich_composer.dart';
+import 'composer_attachments.dart';
+import 'share_destination.dart';
+import 'shared_files.dart';
 import 'media_widgets.dart';
 
 import 'package:flutter_quill/flutter_quill.dart'
@@ -60,6 +63,8 @@ class _RiverAppState extends State<RiverApp> with WidgetsBindingObserver {
   late final app = widget.api ?? RiverApi();
   Future<void> _startup = Future.value();
   int _notificationRequest = 0;
+  bool _receivingShare = false;
+  bool _shareQueued = false;
   GravitasNavigationObserver _history = GravitasNavigationObserver();
   var _navigator = GlobalKey<NavigatorState>();
   String? _navigationAccount;
@@ -67,6 +72,11 @@ class _RiverAppState extends State<RiverApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (supportsSystemFileShare && widget.boot) {
+      sharedFilesChannel.setMethodCallHandler((call) async {
+        if (call.method == 'received') await receiveShare();
+      });
+    }
     if (StoreNotifications.supported) {
       StoreNotifications.channel.setMethodCallHandler((call) async {
         if (call.method == 'opened' && call.arguments is Map) {
@@ -90,8 +100,56 @@ class _RiverAppState extends State<RiverApp> with WidgetsBindingObserver {
               WidgetsBinding.instance.lifecycleState ==
               AppLifecycleState.resumed;
           await openNotification();
+          await receiveShare();
         }),
       );
+    }
+  }
+
+  Future<void> receiveShare() async {
+    if (!supportsSystemFileShare || !widget.boot) return;
+    if (_receivingShare) {
+      _shareQueued = true;
+      return;
+    }
+    _receivingShare = true;
+    try {
+      await _startup;
+      await WidgetsBinding.instance.endOfFrame;
+      final account = app.accountKey;
+      final context = _navigator.currentState?.overlay?.context;
+      if (!mounted || context == null || app.loading) return;
+      final files = await nativeFiles('takeShare');
+      if (!context.mounted ||
+          !mounted ||
+          account != app.accountKey ||
+          files.isEmpty) {
+        return;
+      }
+      if (app.user == null || !app.matrixConnected) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Sign in and connect Matrix in River, then share the files again.',
+            ),
+          ),
+        );
+        return;
+      }
+      await chooseShareDestination(context, app, files);
+    } catch (error) {
+      final context = _navigator.currentState?.overlay?.context;
+      if (context != null && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not open shared files. $error')),
+        );
+      }
+    } finally {
+      _receivingShare = false;
+      if (_shareQueued && mounted) {
+        _shareQueued = false;
+        unawaited(receiveShare());
+      }
     }
   }
 
@@ -141,6 +199,7 @@ class _RiverAppState extends State<RiverApp> with WidgetsBindingObserver {
           await app.resumeAuthentication();
           await app.refreshStoreNotifications();
           await openNotification();
+          await receiveShare();
         }),
       );
     }
@@ -149,6 +208,9 @@ class _RiverAppState extends State<RiverApp> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (supportsSystemFileShare && widget.boot) {
+      sharedFilesChannel.setMethodCallHandler(null);
+    }
     app.dispose();
     if (StoreNotifications.supported) {
       StoreNotifications.channel.setMethodCallHandler(null);
@@ -282,17 +344,17 @@ class _RiverShellState extends State<RiverShell> {
 
   Future<void> persistComposer() async {
     final room = composerRoom;
-    if (room == null ||
-        !app.matrixConnected ||
-        _composerAccount != app.accountKey) {
-      return;
-    }
-    final value = composerSnapshot(), encoded = jsonEncode(composerSnapshot());
+    if (room != null) await saveComposer(room, composerSnapshot());
+  }
+
+  Future<void> saveComposer(String room, Json value) async {
+    if (!app.matrixConnected || _composerAccount != app.accountKey) return;
+    final encoded = jsonEncode(value);
     if (_lastDraftWrites[room] == encoded) return;
     _lastDraftWrites[room] = encoded;
     await app.saveDraft(
       room,
-      draft.text.isEmpty && retryTxn == null ? null : value,
+      value['text'] == '' && value['txn'] == null ? null : value,
     );
     if (app.cacheError != null && _lastDraftWrites[room] == encoded) {
       _lastDraftWrites.remove(room);
@@ -300,6 +362,10 @@ class _RiverShellState extends State<RiverShell> {
   }
 
   String? composerRoom;
+  final attachmentDrafts = <String, AttachmentDraft>{};
+  AttachmentDraft get composerFiles =>
+      attachmentDrafts.putIfAbsent(composerRoom ?? '', AttachmentDraft.new);
+
   final drafts =
       <String, ({String text, String? txn, String? payload, String? wire})>{};
 
@@ -308,6 +374,10 @@ class _RiverShellState extends State<RiverShell> {
     final room = id == null ? null : app.matrixRoom(id) ?? id;
     if (_composerAccount != app.accountKey) {
       drafts.clear();
+      for (final draft in attachmentDrafts.values) {
+        draft.dispose();
+      }
+      attachmentDrafts.clear();
       _lastDraftWrites.clear();
       composerRoom = null;
       _composerAccount = app.accountKey;
@@ -412,6 +482,9 @@ class _RiverShellState extends State<RiverShell> {
     sendStatusTimer?.cancel();
     timeline.dispose();
     draft.dispose();
+    for (final draft in attachmentDrafts.values) {
+      draft.dispose();
+    }
     super.dispose();
   }
 
@@ -1910,18 +1983,11 @@ class _RiverShellState extends State<RiverShell> {
                           child: RichComposer(
                             controller: draft,
                             sendOnEnter: app.enterSendsMessages,
-                            onAttach:
-                                sending ||
-                                    needsMessaging ||
-                                    !app.matrixConnected
-                                ? null
-                                : () => action(
-                                    () => sendMatrixAttachment(
-                                      context,
-                                      app,
-                                      g['id'] as String,
-                                    ),
-                                  ),
+                            attachments: composerFiles,
+                            mediaEnabled:
+                                !sending &&
+                                !needsMessaging &&
+                                app.matrixConnected,
                             label: 'Message',
                             hint: 'Message ${g['name']}…',
                             onSubmit: sending || needsMessaging
@@ -2121,8 +2187,12 @@ class _RiverShellState extends State<RiverShell> {
 
   Future<void> send(Json g) async {
     final room = composerRoom, account = app.accountKey;
-    final body = draft.text.trim();
-    if (body.isEmpty || sending) return;
+    final submitted = draft.text;
+    final body = submitted.trim();
+    final files = composerFiles;
+    if ((body.isEmpty && !files.isNotEmpty) || sending) return;
+    bool current() =>
+        mounted && account == app.accountKey && composerRoom == room;
     const type = 'm.room.message';
     final content = <String, dynamic>{
       'body': body,
@@ -2136,51 +2206,85 @@ class _RiverShellState extends State<RiverShell> {
       sendStatus = 'Sending…';
     });
     final payload = jsonEncode(content);
-    if (payload != retryPayload) {
+    if (body.isNotEmpty && payload != retryPayload) {
       retryTxn = transactionId();
       retryPayload = payload;
       retryWire = null;
     }
-    retryTxn ??= transactionId();
     var confirmed = false;
     try {
-      final wire = app.messageWire(g['id'] as String);
+      final id = g['id'] as String;
+      final wire = app.messageWire(id);
       if (retryWire != null && retryWire != wire) {
         throw StateError(
           'Switch to the previous send mode to retry this draft.',
         );
       }
+      final filesUnencrypted = files.isNotEmpty
+          ? await app.sendComposerFiles(id, files, current: current)
+          : false;
+      if (!current()) return;
+      if (body.isEmpty) {
+        confirmed = true;
+        setState(
+          () => sendStatus = filesUnencrypted ? 'Sent unencrypted' : 'Sent',
+        );
+        sendStatusTimer = Timer(const Duration(seconds: 2), () {
+          if (mounted) setState(() => sendStatus = null);
+        });
+        return;
+      }
+      retryTxn ??= transactionId();
       retryWire = wire;
       await persistComposer();
       if (!mounted || account != app.accountKey) return;
       if (composerRoom != room) return;
-      final result = await app.send(
-        g['id'] as String,
-        type,
-        content,
-        retryTxn!,
-        expectedWire: wire,
-      );
+      final txn = retryTxn!;
+      final result = await app.send(id, type, content, txn, expectedWire: wire);
       confirmed = true;
       if (!mounted || account != app.accountKey) return;
-      if (mounted && composerRoom == room && draft.text.trim() == body) {
-        draft.clear();
-        retryTxn = null;
-        retryPayload = null;
-        retryWire = null;
+
+      if (composerRoom == room && retryTxn == txn) {
+        retryTxn = retryPayload = retryWire = null;
+        final value = draft.value;
+        if (value.text.startsWith(submitted)) {
+          final length = submitted.length;
+          int shift(int offset) =>
+              offset < 0 ? offset : max(0, offset - length);
+          draft.value = value.copyWith(
+            text: value.text.substring(length),
+            selection: value.selection.copyWith(
+              baseOffset: shift(value.selection.baseOffset),
+              extentOffset: shift(value.selection.extentOffset),
+            ),
+            composing: value.composing.start >= length
+                ? TextRange(
+                    start: shift(value.composing.start),
+                    end: shift(value.composing.end),
+                  )
+                : TextRange.empty,
+          );
+        }
         await persistComposer();
-      } else if (drafts[room]?.payload == payload &&
-          drafts[room]?.text.trim() == body) {
-        // A completed send must also clear its saved draft if navigation moved
-        // to another conversation while the request was in flight.
-        drafts.remove(room);
-        if (room != null) await app.saveDraft(room, null);
+      } else if (room != null && drafts[room]?.txn == txn) {
+        final saved = drafts[room]!;
+        final remaining = saved.text.startsWith(submitted)
+            ? saved.text.substring(submitted.length)
+            : saved.text;
+        drafts[room] = (text: remaining, txn: null, payload: null, wire: null);
+        await saveComposer(room, {
+          'text': remaining,
+          'txn': null,
+          'payload': null,
+          'wire': null,
+        });
       }
       if (mounted && account == app.accountKey) {
         setState(
           () => sendStatus =
-              result['river_encrypted'] == false &&
-                  app.canSendUnencrypted(g['id'] as String)
+              filesUnencrypted ||
+                  (result['river_encrypted'] == false &&
+                      app.canSendUnencrypted(id))
               ? 'Sent unencrypted'
               : 'Sent',
         );
