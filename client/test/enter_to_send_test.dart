@@ -3,7 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:river/api.dart';
 import 'package:river/rich_composer.dart';
-import 'package:river/workspace_widgets.dart';
+import 'package:river/settings_screen.dart';
 import 'matrix_messaging_test.dart' show MemoryMatrixStorage, matrixProfile;
 
 void main() {
@@ -40,7 +40,7 @@ void main() {
       ..user = Map.of(matrixProfile);
     await tester.pumpWidget(
       MaterialApp(
-        home: Scaffold(body: AccountPanel(app: api)),
+        home: SettingsScreen(app: api, onSignOut: api.logout),
       ),
     );
     final toggle = find.byKey(const ValueKey('enter-sends-messages'));

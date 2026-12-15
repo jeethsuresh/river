@@ -611,10 +611,15 @@ class ContentCard extends StatelessWidget {
   final Widget? threadControl;
   @override
   Widget build(BuildContext context) {
-    final c = rendered(event),
-        t = DateTime.fromMillisecondsSinceEpoch(
-          event['origin_server_ts'] as int,
-        ).toLocal();
+    final c = rendered(event);
+    final sent = DateTime.fromMillisecondsSinceEpoch(
+      event['origin_server_ts'] as int,
+    );
+    final time =
+        '${sent.hour.toString().padLeft(2, '0')}:${sent.minute.toString().padLeft(2, '0')}';
+    final timestamp = DateUtils.isSameDay(sent, DateTime.now())
+        ? time
+        : '${MaterialLocalizations.of(context).formatShortDate(sent)} $time';
     final summary = ((event['reaction_summary'] as List?) ?? []).cast<Json>();
     final replies = event['reply_count'] as int? ?? 0;
     final canEdit =
@@ -704,7 +709,9 @@ class ContentCard extends StatelessWidget {
                       ),
                     ),
                     Text(
-                      '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}${event['edited'] == true ? ' · edited' : ''}',
+                      event['edited'] == true
+                          ? '$timestamp · edited'
+                          : timestamp,
                       style: contentMetaStyle,
                     ),
                     if (event['river_encrypted'] == false &&

@@ -1,15 +1,55 @@
-use std::io::Cursor;
+use std::{collections::HashMap, io::Cursor, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
 use matrix_sdk::{
-    encryption::verification::{
-        QrVerificationData, Verification, VerificationRequest, VerificationRequestState,
+    Client,
+    encryption::{
+        identities::UserDevices,
+        verification::{
+            QrVerificationData, Verification, VerificationRequest, VerificationRequestState,
+        },
     },
-    ruma::{DeviceId, api::client::uiaa::AuthData, events::key::verification::VerificationMethod},
+    ruma::{
+        DeviceId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, api::client::uiaa::AuthData,
+        events::key::verification::VerificationMethod, time::Instant,
+    },
 };
+use matrix_sdk_common::timeout::timeout;
 use serde_json::json;
 
 use super::connection::{MatrixCore, sdk_error};
+
+/// Verification polls every three seconds. Cache only the activity timestamps
+/// for this client, never IP addresses or the server's view of device trust.
+#[derive(Default)]
+pub(super) struct DeviceActivity {
+    fetched: Option<Instant>,
+    last_seen: HashMap<OwnedDeviceId, Option<MilliSecondsSinceUnixEpoch>>,
+}
+
+impl DeviceActivity {
+    async fn refresh(&mut self, client: &Client, devices: &UserDevices) {
+        // A newly linked device should be available for verification immediately.
+        if self
+            .fetched
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(30))
+            && devices.keys().all(|id| self.last_seen.contains_key(id))
+        {
+            return;
+        }
+        // Activity is optional. An unavailable /devices must not prevent
+        // verification requests, key recovery, or the rest of the snapshot.
+        self.last_seen = devices.keys().map(|id| (id.to_owned(), None)).collect();
+        if let Ok(Ok(response)) = timeout(client.devices(), Duration::from_secs(3)).await {
+            for device in response.devices {
+                if let Some(seen) = self.last_seen.get_mut(&device.device_id) {
+                    *seen = device.last_seen_ts;
+                }
+            }
+        }
+        self.fetched = Some(Instant::now());
+    }
+}
 
 fn verification_methods() -> Vec<VerificationMethod> {
     vec![
@@ -77,15 +117,20 @@ impl MatrixCore {
         }
         let status = encryption.cross_signing_status().await;
         let complete = status.is_some_and(|s| s.is_complete());
+        let backup_enabled = encryption.backups().are_enabled().await;
+        let mut activity = self.device_activity.lock().await;
+        activity.refresh(&self.client, &devices).await;
         Ok(json!({
             "user_id": self.own_user, "device_id": self.client.device_id(),
             "has_identity": identity.is_some(),
             "identity_verified": identity.is_some_and(|i| i.is_verified()),
             "has_private_identity": complete,
-            "backup_enabled": encryption.backups().are_enabled().await,
+            "backup_enabled": backup_enabled,
             "recovery_state": format!("{:?}", encryption.recovery().state()),
+            "device_activity_available": activity.last_seen.values().any(Option::is_some),
             "devices": devices.devices().map(|device| json!({
                 "device_id": device.device_id(), "name": device.display_name(),
+                "last_seen_ts": activity.last_seen.get(device.device_id()),
                 "verified": device.is_verified(), "cross_signed": device.is_cross_signed_by_owner(),
                 "is_current": Some(device.device_id()) == self.client.device_id()
             })).collect::<Vec<_>>(),

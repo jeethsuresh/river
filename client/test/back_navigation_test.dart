@@ -4,7 +4,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:river/api.dart';
 import 'package:river/main.dart';
 import 'package:river/rich_composer.dart';
+import 'package:river/settings_screen.dart';
 
+import 'gravitas_navigation_test.dart' show forward;
 import 'matrix_messaging_test.dart' show MemoryMatrixStorage;
 
 RiverApi signedIn({String? kind}) =>
@@ -57,6 +59,54 @@ Future<GlobalKey<NavigatorState>> pushShell(
 }
 
 void main() {
+  testWidgets(
+    'Settings returns to the same draft and restores only within this account',
+    (tester) async {
+      await phone(tester);
+      final api = signedIn(kind: 'dm')..storeBubblesSupported = true;
+      await tester.pumpWidget(RiverApp(api: api, boot: false));
+      await tester.pumpAndSettle();
+      final composer = tester.widget<RichComposer>(find.byType(RichComposer));
+      composer.controller.text = 'Unsent draft';
+      await tester.tap(find.byTooltip('Open navigation menu'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Settings'));
+      await tester.pumpAndSettle();
+      expect(find.byType(SettingsScreen), findsOneWidget);
+      expect(find.byType(Dialog), findsNothing);
+      expect(find.text('Account'), findsOneWidget);
+      expect(find.text('Messaging'), findsOneWidget);
+      expect(find.text('Notifications'), findsOneWidget);
+      expect(find.text('Conversation bubbles'), findsOneWidget);
+      await tester.ensureVisible(find.text('Sign out of River'));
+      await tester.pumpAndSettle();
+      final y = tester.getTopLeft(find.text('Sign out of River')).dy;
+      await back(tester);
+      expect(shell(tester).isDrawerOpen, isFalse);
+      expect(api.selected, 'room');
+      expect(
+        tester.widget<RichComposer>(find.byType(RichComposer)).controller.text,
+        'Unsent draft',
+      );
+      await forward(tester);
+      expect(find.byType(SettingsScreen), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('Sign out of River')).dy,
+        closeTo(y, 1),
+      );
+      expect(api.user?['sub'], 'alice');
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      api.user = {'sub': 'bob', 'username': 'Bob'};
+      api.notifyListeners();
+      await tester.pumpAndSettle();
+      await forward(tester);
+      expect(find.byType(SettingsScreen), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
   for (final kind in [null, 'dm', 'space']) {
     testWidgets('two Backs open the sidebar then leave ${kind ?? 'Home'}', (
       tester,

@@ -2,16 +2,15 @@
   "name": "River",
   "directory": "client",
   "engine": "flutter",
-  "version": "0.16.11",
-  "versionCode": 16011,
+  "version": "0.16.13",
+  "versionCode": 16013,
   "flutterVersion": "3.47.7",
   "flutterRevision": "abaf9c523780a608bd46686fd5e53740a07077f8",
   "defines": [],
   "changes": [
-    "Click an image, GIF, or sticker to view it fullscreen over a dimmed background.",
-    "The composer formats Markdown as you type and keeps the attachment menu beside the draft.",
-    "Paste images and files from the clipboard into chats, discussions and posts.",
-    "Copy and paste draft text and keep typing the next message while the previous one sends."
+    "Open Settings as a full screen with separate sections for your account, messaging, and device security.",
+    "See only devices active in the last hour in River sessions, sorted by device ID. Devices without recent activity data stay hidden.",
+    "Messages from other days now show the date alongside the time."
   ],
   "schemaVersion": 1,
   "slug": "river",

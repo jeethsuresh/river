@@ -12,6 +12,7 @@ import 'package:river/content_widgets.dart';
 import 'package:river/home_widgets.dart';
 import 'package:river/main.dart';
 import 'package:river/rich_composer.dart';
+import 'package:river/settings_screen.dart';
 import 'package:river/profile_avatar.dart';
 import 'package:river/workspace_widgets.dart';
 import 'matrix_messaging_test.dart' show MemoryMatrixStorage;
@@ -564,13 +565,13 @@ void main() {
       200,
       scrollable: find
           .descendant(
-            of: find.byType(AccountPanel),
+            of: find.byType(SettingsScreen),
             matching: find.byType(Scrollable),
           )
           .first,
     );
     expect(find.text('Sign out of River'), findsOneWidget);
-    await tester.tap(find.byTooltip('Close settings'));
+    await tester.pageBack();
     await tester.pumpAndSettle();
     expect(find.text('Sign out of River'), findsNothing);
     expect(tester.takeException(), isNull);
