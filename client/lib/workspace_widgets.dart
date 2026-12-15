@@ -1,12 +1,10 @@
 import 'gravitas_navigation.dart';
 
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import 'add_gravitas_friend.dart';
 import 'api.dart';
 import 'call_widgets.dart';
-import 'matrix_security_widgets.dart';
 import 'content_widgets.dart';
 import 'publishing_widgets.dart';
 import 'profile_avatar.dart';
@@ -506,124 +504,6 @@ class CatchUpPanel extends StatelessWidget {
         ],
       ),
     ),
-  );
-}
-
-class AccountPanel extends StatelessWidget {
-  const AccountPanel({super.key, required this.app, this.onSignOut});
-  final RiverApi app;
-  final VoidCallback? onSignOut;
-  @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-    animation: app,
-    builder: (context, _) => buildSettings(context),
-  );
-
-  Widget buildSettings(BuildContext context) => ListView(
-    padding: const EdgeInsets.all(24),
-    children: [
-      Text('Your account', style: Theme.of(context).textTheme.headlineMedium),
-      if (app.storeNotificationsSupported)
-        Card(
-          child: SwitchListTile(
-            title: const Text('Message notifications'),
-            subtitle: Text(
-              app.notificationStoreInstalled
-                  ? 'Enable App notifications in Private Store with the same Gravitas account. Message contents stay private.'
-                  : 'Install Private Store and enable App notifications to receive messages while River is closed.',
-            ),
-            value: app.storeNotificationsEnabled,
-            onChanged: (enabled) async {
-              try {
-                await app.enableStoreNotifications(enabled);
-              } catch (_) {
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Unable to update notifications.'),
-                    ),
-                  );
-                }
-              }
-            },
-          ),
-        ),
-      if (app.storeNotificationsSupported && app.storeBubblesSupported)
-        ListTile(
-          leading: const Icon(Icons.bubble_chart_outlined),
-          title: const Text('Conversation bubbles'),
-          subtitle: const Text(
-            'Choose which conversations can float over other apps in Android settings.',
-          ),
-          onTap: app.openStoreBubbleSettings,
-        ),
-      ListTile(
-        leading: const Icon(Icons.person_outline),
-        title: Text(app.user?['username'] as String? ?? ''),
-        subtitle: Text(app.user?['user_id'] as String? ?? 'Gravitas account'),
-      ),
-      Card(
-        child: Column(
-          children: [
-            ListTile(
-              leading: const Icon(Icons.manage_accounts_outlined),
-              title: const Text('Password and app permissions'),
-              subtitle: const Text('Manage your shared account in Gravitas'),
-              trailing: const Icon(Icons.open_in_new),
-              onTap: () => launchUrl(
-                Uri.parse('https://gravitas.cool/settings'),
-                mode: LaunchMode.externalApplication,
-              ),
-            ),
-            ListTile(
-              leading: const Icon(Icons.refresh),
-              title: const Text('Reconnect with Gravitas'),
-              subtitle: const Text('Approve new River permissions'),
-              onTap: app.login,
-            ),
-            ListTile(
-              leading: const Icon(Icons.contacts_outlined),
-              title: const Text('Gravitas contacts'),
-              subtitle: const Text('Manage your shared contacts and requests'),
-              trailing: const Icon(Icons.open_in_new),
-              onTap: () => launchUrl(
-                Uri.parse('https://gravitas.cool/contacts'),
-                mode: LaunchMode.externalApplication,
-              ),
-            ),
-          ],
-        ),
-      ),
-      const SizedBox(height: 24),
-      Card(
-        child: SwitchListTile(
-          key: const ValueKey('enter-sends-messages'),
-          title: const Text('Enter sends messages on desktop'),
-          subtitle: const Text(
-            'Use Shift+Enter for a new line. Turn off to use Enter for new lines.',
-          ),
-          value: app.enterSendsMessages,
-          onChanged: (enabled) async {
-            try {
-              await app.setEnterSendsMessages(enabled);
-            } catch (e) {
-              if (context.mounted) {
-                ScaffoldMessenger.of(context)
-                    .showSnackBar(SnackBar(content: Text('$e')));
-              }
-            }
-          },
-        ),
-      ),
-      const SizedBox(height: 24),
-      if (app.matrixEnabled) MatrixSecurityPanel(messaging: app.matrix),
-      const SizedBox(height: 24),
-      OutlinedButton.icon(
-        onPressed: onSignOut ?? app.logout,
-        icon: const Icon(Icons.logout),
-        label: const Text('Sign out of River'),
-      ),
-    ],
   );
 }
 

@@ -55,6 +55,8 @@ use matrix_sdk::{
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
+use super::security::DeviceActivity;
+
 #[cfg(all(not(test), not(target_os = "ios")))]
 const POLL_TIMEOUT: Duration = Duration::from_secs(20);
 #[cfg(all(not(test), target_os = "ios"))]
@@ -75,6 +77,7 @@ pub struct MatrixCore {
     polling: Mutex<()>,
     closed: AtomicBool,
     pub(crate) verification_flows: Arc<Mutex<Vec<String>>>,
+    pub(super) device_activity: Mutex<DeviceActivity>,
     pub(crate) pending_fallbacks: Mutex<HashMap<OwnedRoomId, OwnedRoomId>>,
 }
 
@@ -215,6 +218,7 @@ impl MatrixCore {
             local_key: None,
             own_user,
             verification_flows,
+            device_activity: Mutex::default(),
             pending_fallbacks: Mutex::new(HashMap::new()),
             connection_id: holder[..15].to_owned(),
             sliding: Mutex::new(None),

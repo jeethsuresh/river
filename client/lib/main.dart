@@ -19,6 +19,7 @@ import 'friends_sidebar.dart';
 import 'friends_view.dart';
 import 'content_widgets.dart';
 import 'workspace_widgets.dart';
+import 'settings_screen.dart';
 import 'home_widgets.dart';
 import 'river_feedback.dart';
 import 'river_design.dart';
@@ -668,9 +669,7 @@ class _RiverShellState extends State<RiverShell> {
                   ),
                 ],
               ),
-            if (app.matrixEnabled &&
-                !app.matrixConnected &&
-                section != 'Account')
+            if (app.matrixEnabled && !app.matrixConnected)
               MaterialBanner(
                 content: Text(
                   app.matrix.error ??
@@ -695,10 +694,7 @@ class _RiverShellState extends State<RiverShell> {
                     ),
                   ),
                   TextButton(
-                    onPressed: () => setState(() {
-                      section = 'Account';
-                      app.selected = null;
-                    }),
+                    onPressed: () => settings(showSecurity: true),
                     child: const Text('Device security'),
                   ),
                 ],
@@ -729,8 +725,6 @@ class _RiverShellState extends State<RiverShell> {
             Expanded(
               child: group != null
                   ? groupView(group)
-                  : section == 'Account'
-                  ? AccountPanel(app: app)
                   : section == 'Friends'
                   ? FriendsView(
                       key: ValueKey(friendsPerson),
@@ -939,47 +933,23 @@ class _RiverShellState extends State<RiverShell> {
       ),
     ),
   );
-  Future<void> settings() async {
+
+  void settings({bool showSecurity = false}) {
     scaffold.currentState?.closeDrawer();
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => Dialog(
-        child: SizedBox(
-          width: 620,
-          height: MediaQuery.sizeOf(ctx).height * .85,
-          child: Column(
-            children: [
-              Row(
-                children: [
-                  const Expanded(
-                    child: Padding(
-                      padding: EdgeInsets.all(16),
-                      child: Text(
-                        'Settings',
-                        style: TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Close settings',
-                    onPressed: () => Navigator.pop(ctx),
-                    icon: const Icon(Icons.close),
-                  ),
-                ],
-              ),
-              Expanded(
-                child: AccountPanel(
-                  app: app,
-                  onSignOut: () async {
-                    Navigator.pop(ctx);
-                    await action(app.logout);
-                  },
-                ),
-              ),
-            ],
+    // Forward restores the scroll position, never a QR code or recovery key.
+    final scroll = PageStorageBucket();
+    Navigator.of(context).push<void>(
+      HistoryPageRoute(
+        settings: const RouteSettings(name: '/settings'),
+        builder: (context) => PageStorage(
+          bucket: scroll,
+          child: SettingsScreen(
+            app: app,
+            showSecurity: showSecurity,
+            onSignOut: () {
+              Navigator.pop(context);
+              unawaited(action(app.logout));
+            },
           ),
         ),
       ),

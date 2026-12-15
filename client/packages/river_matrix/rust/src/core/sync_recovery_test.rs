@@ -1,4 +1,4 @@
-//! Exercise River's actual SDK polling against a disposable sliding-sync peer.
+//! Exercise River's SDK sync and device polling against a disposable Matrix peer.
 use super::connection::MatrixCore;
 use anyhow::{Context, Result, ensure};
 use matrix_sdk::{Client, authentication::matrix::MatrixSession};
@@ -116,6 +116,21 @@ fn serve(
     let mut status = 200;
     let body = if path.ends_with("/versions") {
         json!({"versions":["v1.11"], "unstable_features":{"org.matrix.simplified_msc3575":true}})
+    } else if path.ends_with("/devices") {
+        ensure!(header.to_lowercase().contains("authorization: bearer fixture-only"));
+        let mut requests = requests.lock().unwrap();
+        requests.push(json!({"path":path}));
+        match requests.len() {
+            1 => json!({"devices":[
+                {"device_id":"NO_KEYS","last_seen_ts":12},
+                {"device_id":"RECOVERY","last_seen_ts":1789000123456_u64,"last_seen_ip":"192.0.2.1"}
+            ]}),
+            2 => json!({"devices":[{"device_id":"RECOVERY"}]}),
+            _ => {
+                status = 403;
+                json!({"errcode":"M_FORBIDDEN","error":"Unavailable"})
+            }
+        }
     } else if path.contains("/sync") {
         let request: Value = serde_json::from_slice(&bytes[header_end..header_end + length])?;
         let mut requests = requests.lock().unwrap();
@@ -146,6 +161,42 @@ fn serve(
         "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn security_joins_activity_by_device_id_and_tolerates_unavailable_activity() -> Result<()> {
+    let peer = Peer::start(vec![])?;
+    let core = peer.core().await?;
+    for _ in 0..2 {
+        let snapshot: Value = serde_json::from_str(&core.security().await?)?;
+        assert_eq!(snapshot["device_activity_available"], true);
+        let devices = snapshot["devices"].as_array().unwrap();
+        assert_eq!(devices.len(), 1, "only devices with encryption keys");
+        assert_eq!(devices[0]["device_id"], "RECOVERY");
+        assert_eq!(devices[0]["is_current"], true);
+        assert_eq!(devices[0]["last_seen_ts"], 1789000123456_u64);
+        assert!(devices[0].get("last_seen_ip").is_none());
+    }
+    assert_eq!(
+        peer.requests.lock().unwrap().len(),
+        1,
+        "reuse recent activity"
+    );
+    // Simulate uncached polls against an older server and a failed lookup.
+    for _ in 0..2 {
+        *core.device_activity.lock().await = Default::default();
+        let snapshot: Value = serde_json::from_str(&core.security().await?)?;
+        assert_eq!(snapshot["device_activity_available"], false);
+        assert_eq!(snapshot["devices"][0]["device_id"], "RECOVERY");
+        assert_eq!(
+            snapshot["devices"][0].get("last_seen_ts"),
+            Some(&Value::Null)
+        );
+        assert!(snapshot["requests"].is_array());
+    }
+    assert_eq!(peer.requests.lock().unwrap().len(), 3);
+    core.close(false).await?;
     Ok(())
 }
 

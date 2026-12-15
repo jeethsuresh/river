@@ -49,7 +49,7 @@ Next.js River code; Git history retains that implementation.
   options. A restored linked device can open its cached conversations offline. Initial
   encryption setup may require a password, sent directly from the SDK to Gravitas.
 - Desktop message composers send with Enter by default; Shift+Enter inserts a new
-  line. **Settings → Enter sends messages on desktop** turns this off and saves
+  line. **Settings → Messaging → Enter sends messages on desktop** turns this off and saves
   the choice per account on the device. Ctrl/Cmd+Enter remains available, and
   mobile Enter inserts a new line. This applies to messages in visual and Markdown
   modes; post and discussion editors keep their multiline behavior.
@@ -84,7 +84,9 @@ Testing `chat.gravitas.cool` instead tests a separate server identity that River
 does not host. Federation delegation changes the connection address, not the
 server name in signing keys, accounts or rooms.
 
-Device security in Account supports showing a Matrix QR code, reading a QR image, camera capture where supported, SAS number comparison, cross-signing and encrypted key recovery. Confirming a QR scan is required before granting trust. The client's encrypted store holds Matrix sessions and private encryption keys. The Go server receives only the one-use SSO login token.
+**Settings → Encryption and devices** lists River sessions seen in the last hour, sorted by device ID. Activity comes from the homeserver's authenticated device list. Devices without a last-seen time stay hidden. This filter leaves device registration, trust and pending verification requests unchanged.
+
+Device security supports showing a Matrix QR code, reading a QR image, camera capture where supported, SAS number comparison, cross-signing and encrypted key recovery. Confirming a QR scan is required before granting trust. The client's encrypted store holds Matrix sessions and private encryption keys. The Go server receives only the one-use SSO login token.
 
 If Matrix rejects encryption before sending a message, reply, or attachment in a private conversation, River retries through an invite-only unencrypted room for the same participants and labels the delivery. Homeservers can read unencrypted content. When delivery is uncertain, River retries the same transaction in its original room.
 

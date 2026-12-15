@@ -19,8 +19,53 @@ Json writing(String id, String body, {String type = 'm.room.message'}) => {
 };
 
 void main() {
+  testWidgets('captions show the date only outside the local calendar day', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(360, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final api = RiverApi(live: false);
+    addTearDown(api.dispose);
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day, 0, 5);
+    final yesterday = DateTime(now.year, now.month, now.day - 1, 23, 59);
+    final lastYear = DateTime(now.year - 1, now.month, now.day, 9, 3);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: [
+              for (final sent in [today, yesterday, lastYear])
+                ContentCard(
+                  app: api,
+                  room: 'room',
+                  event: {
+                    ...writing('$sent', 'Hello'),
+                    'origin_server_ts': sent.millisecondsSinceEpoch,
+                    'edited': sent == yesterday,
+                  },
+                  reply: () {},
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    const localizations = DefaultMaterialLocalizations();
+    expect(find.text('00:05'), findsOneWidget);
+    expect(
+      find.text('${localizations.formatShortDate(yesterday)} 23:59 · edited'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('${localizations.formatShortDate(lastYear)} 09:03'),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   for (final width in [360.0, 1440.0]) {
-    testWidgets('text leads and one-line messages stay compact at $width', (
+    testWidgets('text leads and today’s messages stay compact at $width', (
       tester,
     ) async {
       await tester.binding.setSurfaceSize(Size(width, 900));
@@ -36,7 +81,10 @@ void main() {
               child: ContentCard(
                 app: api,
                 room: 'room',
-                event: writing('short', 'Hello there'),
+                event: {
+                  ...writing('short', 'Hello there'),
+                  'origin_server_ts': DateTime.now().millisecondsSinceEpoch,
+                },
                 reply: () => replied = true,
               ),
             ),
@@ -174,7 +222,11 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(360, 1000));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       final api = RiverApi(live: false)
-        ..user = {'user_id': '@alice:home', 'username': 'Alice'};
+        ..user = {
+          'user_id': '@alice:home',
+          'username': 'Alice',
+          'display_name': 'Alice with a long display name',
+        };
       await tester.pumpWidget(
         MaterialApp(
           theme: riverTheme(),
@@ -209,7 +261,8 @@ void main() {
       expect(find.text('Copy public link'), findsOneWidget);
       expect(find.text('Edit'), findsOneWidget);
       expect(find.byTooltip('Remove 👍 reaction'), findsOneWidget);
-      expect(find.textContaining('edited'), findsOneWidget);
+      expect(find.text('Alice with a long display name'), findsOneWidget);
+      expect(find.textContaining(' · edited'), findsOneWidget);
       expect(tester.getSize(find.byType(RichBody)).width, greaterThan(320));
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
