@@ -31,7 +31,10 @@ List<MatrixEvent> renderMatrixTimeline(List<MatrixEvent> raw, String? ownUser) {
       (e['unsigned'] as Map?)?['redacted_because'] != null ||
       redactions.contains((e['room_id'], e['event_id']));
   for (final event in events) {
-    if (redacted(event)) continue;
+    if (redacted(event)) {
+      event['removed'] = true;
+      continue;
+    }
     final content = event['content'] as Map? ?? {};
     final thread = crossRoomThread(event);
     if (event['type'] == 'm.room.message' &&
@@ -115,4 +118,68 @@ List<MatrixEvent> renderMatrixTimeline(List<MatrixEvent> raw, String? ownUser) {
             'm.replace',
       )
       .toList();
+}
+
+bool needsRoomKey(MatrixEvent event) =>
+    event['type'] == 'm.room.encrypted' &&
+    event['removed'] != true &&
+    (event['unsigned'] as Map?)?['redacted_because'] == null;
+
+/// A presentation pass over visible rows. Keep each ciphertext in the cache
+/// so a subsequent sync can split the run wherever a key has arrived.
+List<MatrixEvent> bundleMissingKeys(Iterable<MatrixEvent> visible) {
+  final rows = <MatrixEvent>[];
+  for (final event in visible) {
+    if (!needsRoomKey(event)) {
+      rows.add(event);
+    } else if (rows.isNotEmpty && needsRoomKey(rows.last)) {
+      rows.last['missing_count'] = (rows.last['missing_count'] as int) + 1;
+    } else {
+      rows.add({...event, 'missing_count': 1});
+    }
+  }
+  return rows;
+}
+
+/// Show the most recent observed send per device in this conversation. Names
+/// are labels, never evidence of trust. Encryption comes from the SDK or the
+/// encrypted wire event, never a boolean supplied by the sender.
+Map<String, List<String>> sendingDevices(Iterable<MatrixEvent> events) {
+  final byUser = <String, Map<String, String>>{};
+  for (final e in events) {
+    if (e['removed'] == true ||
+        (e['unsigned'] as Map?)?['redacted_because'] != null ||
+        ![
+          'm.room.message',
+          'm.sticker',
+          'm.room.encrypted',
+        ].contains(e['type'])) {
+      continue;
+    }
+    final user = e['sender'];
+    final content = e['content'];
+    if (user is! String || content is! Map) continue;
+    final locked = needsRoomKey(e);
+    final meta = locked ? null : content['cool.gravitas.river.device.v1'];
+    final declared = meta is Map ? meta['id'] : null;
+    final id =
+        e['river_sender_device'] ?? (locked ? content['device_id'] : declared);
+    if (id is! String || id.isEmpty || id.length > 255) continue;
+    final raw = meta is Map && declared == id ? meta['name'] : null;
+    final name =
+        raw is String && raw.trim().isNotEmpty && raw.runes.length <= 64
+        ? raw.trim()
+        : null;
+    if (!locked && e['river_encrypted'] is! bool) continue;
+    final encrypted = locked || e['river_encrypted'] == true;
+    String clean(String value) => value.replaceAll(
+      RegExp(r'[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]'),
+      '',
+    );
+    (byUser[user] ??= {})[id] =
+        '${name == null ? clean(id) : "${clean(name)} (${clean(id)})"} · ${encrypted ? "Encrypted" : "Unencrypted"}';
+  }
+  return {
+    for (final entry in byUser.entries) entry.key: entry.value.values.toList(),
+  };
 }

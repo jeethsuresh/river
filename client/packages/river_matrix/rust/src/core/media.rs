@@ -65,7 +65,14 @@ impl MatrixCore {
         room.request_encryption_state().await.map_err(sdk_error)?;
         self.check_fallback_send(&room).await?;
         let mime: mime::Mime = content_type.parse()?;
-        let config = AttachmentConfig::new().txn_id(transaction.into());
+        let mut extra = serde_json::Map::new();
+        extra.insert(
+            "cool.gravitas.river.device.v1".into(),
+            self.sender_device().await,
+        );
+        let config = AttachmentConfig::new()
+            .txn_id(transaction.into())
+            .extra_content(Some(extra));
         let response = match room.send_attachment(name, &mime, bytes, config).await {
             Ok(response) => response,
             Err(error) if encryption_unavailable(&error) => {

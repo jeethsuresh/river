@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -62,6 +63,28 @@ class SetupTransport extends FakeMatrixTransport {
 }
 
 class SetupFixture {
+  Future<void> start(WidgetTester tester) async {
+    final button = find.byKey(const ValueKey('complete-matrix-setup'));
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    if (!kIsWeb || !openBrowser) return;
+    await tester.pump();
+    if (poll == null) {
+      await resumeWeb();
+    } else {
+      unawaited(expectLater(resumeWeb(), throwsStateError));
+    }
+  }
+
+  // The browser normally reloads after SSO. Feed the pending grant back
+  // into the real poll/login path without navigating the test runner.
+  Future<void> resumeWeb() async {
+    if (!kIsWeb) return;
+    final grant = jsonDecode(storage.values.values.single) as MatrixJson;
+    expect(grant['id'], 'setup');
+    await api.matrix.connectWithGrant(grant);
+  }
+
   final storage = MemoryMatrixStorage();
   final engine = SetupTransport();
   int launches = 0;
@@ -136,7 +159,7 @@ void main() {
           find.byKey(const ValueKey('required-matrix-setup')),
           findsOneWidget,
         );
-        await tester.tap(find.byKey(const ValueKey('complete-matrix-setup')));
+        await f.start(tester);
         await tester.pumpAndSettle();
         expect(f.api.matrixConnected, true);
         expect(f.launches, 1);
@@ -158,13 +181,40 @@ void main() {
     );
   }
 
+  testWidgets('declining verification is explicit and never grants trust', (
+    tester,
+  ) async {
+    final f = SetupFixture();
+    await tester.pumpWidget(RiverApp(api: f.api, boot: false));
+    await tester.pumpAndSettle();
+    await f.start(tester);
+    await tester.pumpAndSettle();
+    final skip = find.text('Continue without a verified device');
+    await tester.ensureVisible(skip);
+    await tester.tap(skip);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Homeservers can read'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(f.api.requiresMatrixSetup, true);
+    await tester.tap(skip);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue unencrypted'));
+    await tester.pumpAndSettle();
+    expect(f.api.matrix.verificationDeferred, true);
+    expect(f.api.matrix.deviceVerified, false);
+    expect(f.engine.verification, isEmpty);
+    expect(find.byType(RiverShell), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('failed browser approval stays in setup and can retry', (
     tester,
   ) async {
     final f = SetupFixture()..openBrowser = false;
     await tester.pumpWidget(RiverApp(api: f.api, boot: false));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('complete-matrix-setup')));
+    await f.start(tester);
     await tester.pumpAndSettle();
     expect(find.byType(RiverShell), findsNothing);
     expect(
@@ -172,7 +222,7 @@ void main() {
       findsOneWidget,
     );
     f.openBrowser = true;
-    await tester.tap(find.byKey(const ValueKey('complete-matrix-setup')));
+    await f.start(tester);
     await tester.pumpAndSettle();
     expect(f.api.matrixConnected, true);
     expect(find.text('Use recovery key'), findsOneWidget);
@@ -186,7 +236,7 @@ void main() {
     final f = SetupFixture()..poll = Completer<void>();
     await tester.pumpWidget(RiverApp(api: f.api, boot: false));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('complete-matrix-setup')));
+    await f.start(tester);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
     await tester.tap(find.text('Cancel connection'));
@@ -212,6 +262,7 @@ void main() {
     (tester) async {
       final f = SetupFixture();
       await f.api.connectMessaging();
+      await f.resumeWeb();
       expect(f.launches, 1);
       final sessionKey = f.storage.values.keys.single;
       final oldConfig =
@@ -250,7 +301,7 @@ void main() {
     final f = SetupFixture();
     await tester.pumpWidget(RiverApp(api: f.api, boot: false));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('complete-matrix-setup')));
+    await f.start(tester);
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Verify'));
     await tester.tap(find.text('Verify'));
@@ -283,7 +334,7 @@ void main() {
     final f = SetupFixture();
     await tester.pumpWidget(RiverApp(api: f.api, boot: false));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('complete-matrix-setup')));
+    await f.start(tester);
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Use recovery key'));
     await tester.tap(find.text('Use recovery key'));
@@ -315,10 +366,14 @@ void main() {
     final f = SetupFixture();
     await tester.pumpWidget(RiverApp(api: f.api, boot: false));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Sign out'));
     await tester.tap(find.text('Sign out'));
     await tester.pumpAndSettle();
     expect(f.api.user, isNull);
-    expect(find.text('Continue with Gravitas'), findsOneWidget);
+    expect(
+      find.text(kIsWeb ? 'Username' : 'Continue with Gravitas'),
+      findsOneWidget,
+    );
     expect(find.byKey(const ValueKey('required-matrix-setup')), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });

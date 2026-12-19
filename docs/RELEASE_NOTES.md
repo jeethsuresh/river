@@ -1,5 +1,6 @@
-# River 0.12.1 (Android build 24)
+# River 0.17.0 (Android build 53)
 
-Messages, discussions, posts, and comments now put the writing first: readable body text, flat layouts, and compact author, time, audience, and action captions below the text.
-
-Avatar headers, padded post cards, large action rows, and reaction pills have been removed from content. Forum and post overviews display the actual bodies instead of hiding discussions or reducing posts to muted snippets. Public post pages and blog listings follow the same layout. Existing reply, reaction, edit, sharing, attachment, and visibility behavior is preserved.
+- Name this device during setup and rename recent sessions in Encryption and devices.
+- Sign in with a QR code from a verified River device. Approve the sign-in and trust the device to sync available encrypted history.
+- Verify a session directly from grouped encrypted messages, or choose unencrypted sending for new messages in supported private conversations.
+- See each device’s last observed send mode in Members. Older messages may lack device details.

@@ -10,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'api.dart';
 import 'matrix_timeline.dart';
+import 'device_link_widgets.dart';
 import 'comment_tree.dart';
 import 'publishing_widgets.dart';
 
@@ -601,6 +602,7 @@ class ContentCard extends StatelessWidget {
     this.publicPostId,
     this.audience,
     this.threadControl,
+    this.unencrypted,
   });
   final RiverApi app;
   final String room;
@@ -609,8 +611,54 @@ class ContentCard extends StatelessWidget {
   final Future<void> Function()? changed;
   final String? publicPostId, audience;
   final Widget? threadControl;
+  final Future<void> Function()? unencrypted;
   @override
   Widget build(BuildContext context) {
+    if (needsRoomKey(event)) {
+      final count = event['missing_count'] as int? ?? 1;
+      return Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                count == 1 ? 'Encrypted message' : '$count encrypted messages',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Link a verified device to get the missing keys. Older messages stay encrypted until their keys arrive.',
+              ),
+              Wrap(
+                spacing: 8,
+                children: [
+                  FilledButton.icon(
+                    icon: const Icon(Icons.qr_code),
+                    label: const Text('Verify session'),
+                    onPressed: !app.matrixConnected
+                        ? null
+                        : () async {
+                            await showDeviceCode(
+                              context,
+                              app.matrix,
+                              unencrypted: unencrypted,
+                            );
+                            if (context.mounted) await changed?.call();
+                          },
+                  ),
+                  if (unencrypted != null)
+                    TextButton(
+                      onPressed: unencrypted,
+                      child: const Text('Send unencrypted'),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     final c = rendered(event);
     final sent = DateTime.fromMillisecondsSinceEpoch(
       event['origin_server_ts'] as int,
@@ -659,12 +707,8 @@ class ContentCard extends StatelessWidget {
                   Text(c['title'] as String, style: contentTitleStyle),
                   const SizedBox(height: 3),
                 ],
-                if (event['type'] == 'm.room.encrypted')
-                  const Text(
-                    'Encrypted message · verify this device or restore your recovery key to read it.',
-                  )
-                else if ((event['unsigned'] as Json?)?['redacted_because'] !=
-                    null)
+                if (event['removed'] == true ||
+                    (event['unsigned'] as Json?)?['redacted_because'] != null)
                   const Text('Message removed')
                 else if ([
                       'm.file',
@@ -1296,7 +1340,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
                   child: Text('Start the thread.'),
                 ),
               CommentTree(
-                events: events,
+                events: bundleMissingKeys(events),
                 parentOf: getReplyParent,
                 replyTarget: parent?['event_id'] as String?,
                 composer: replyComposer(),

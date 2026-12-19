@@ -84,6 +84,14 @@ Testing `chat.gravitas.cool` instead tests a separate server identity that River
 does not host. Federation delegation changes the connection address, not the
 server name in signing keys, accounts or rooms.
 
+**Sign in with a QR code** on the new device, choose a name and keep the code private. Open **Settings → Encryption and devices → Scan device code** on a verified device with your keys. Approve the same account in the browser, confirm the account on the new device, then choose **Trust device** on the scanner. The new device gets a fresh Gravitas app grant and uses Matrix SSO. The browser keeps its original River session. Codes expire after five minutes.
+
+**Verify session** on a group of locked messages displays a device code immediately. Scan it the same way, without another sign-in. River uses the code's random secret locally to protect the Matrix verification payload and device fingerprints in transit through the relay. Matrix handles cross-signing, encrypted secret sharing and recovery of available room keys. Neither the device code nor the recovery key needs to be typed into the other device. Missing history stays locked if no backup or trusted device has the keys.
+
+**Continue without a verified device** requires confirmation. It defaults new top-level sends on this device to a separate, membership-checked unencrypted room in supported private conversations. River creates no room until you send. You can also choose **Send unencrypted** for just one chat. Homeservers can read this content. Existing history and thread destinations stay in their original rooms. **Use encryption** switches the composer back. Cancelling a scan or failing to encrypt never switches modes.
+
+**Members** lists devices observed in the loaded conversation and the latest observed mode for each. Device names are participant-provided labels, not trust indicators. Messages from older or other clients may lack this metadata. Rename a session with the edit button beside its name.
+
 **Settings → Encryption and devices** lists River sessions seen in the last hour, sorted by device ID. Activity comes from the homeserver's authenticated device list. Devices without a last-seen time stay hidden. This filter leaves device registration, trust and pending verification requests unchanged.
 
 New Matrix devices finish setup using a trusted device or an existing recovery key. Either device can display or scan the Matrix verification QR code. Both can also compare numbers without a camera. Confirming a QR scan is required before granting trust. Existing Matrix devices keep their saved sessions and can verify in Settings.

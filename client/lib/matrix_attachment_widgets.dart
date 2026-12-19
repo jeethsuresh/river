@@ -30,11 +30,7 @@ Future<void> sendMatrixAttachment(
     builder: (ctx) => AlertDialog(
       title: const Text('Send attachment'),
       content: Text(
-        '${file.name}\n${app.canSendUnencrypted(room) && app.wireEncrypted(wire)
-            ? 'If encryption is unavailable, River will send this file unencrypted. Homeservers can read unencrypted files.'
-            : app.wireEncrypted(wire)
-            ? 'Encrypted for this room’s members'
-            : 'Unencrypted. Homeservers can read this file.'}',
+        '${file.name}\n${!app.sendingUnencrypted(room) && app.wireEncrypted(wire) ? 'Encrypted for this room’s members' : 'Unencrypted. Homeservers can read this file.'}',
       ),
       actions: [
         TextButton(

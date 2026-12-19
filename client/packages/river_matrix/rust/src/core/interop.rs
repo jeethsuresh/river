@@ -860,7 +860,10 @@ async fn direct_room_permissions(first: &MatrixCore) -> Result<()> {
         .await?;
     let raw: Value = serde_json::from_str(raw.event.json().get())?;
     assert_eq!(raw["type"], "m.room.message");
-    assert_eq!(raw["content"], content);
+    let mut expected = content.clone();
+    expected["cool.gravitas.river.device.v1"] =
+        json!({"id":first.client.device_id(), "name":"Kitchen tablet"});
+    assert_eq!(raw["content"], expected);
     assert!(joined.encryption_state().is_encrypted());
 
     peer.action(json!({"action": "leave", "room": fallback_id}).to_string())
@@ -1025,7 +1028,9 @@ async fn unverified_session_delivery(fresh: &MatrixCore, peer: &MatrixCore) -> R
         )
         .await?;
     let delivered: Value = serde_json::from_str(delivered.event.json().get())?;
-    assert_eq!(delivered["content"], content);
+    let mut expected = content;
+    expected["cool.gravitas.river.device.v1"] = fresh.sender_device().await;
+    assert_eq!(delivered["content"], expected);
     Ok(())
 }
 
@@ -1180,6 +1185,7 @@ async fn verify_recover_and_federate() -> Result<(MatrixCore, MatrixCore, Matrix
         .await?;
     let first = fixture_core(client)?;
     step(&[&first]).await?;
+    first.rename_device("", "Kitchen tablet").await?;
     let mut recovery: Value = serde_json::from_str(&first.setup_recovery(None).await?)?;
     if let Some(auth) = recovery.get("authentication") {
         recovery = serde_json::from_str(
@@ -1382,6 +1388,10 @@ async fn verify_recover_and_federate() -> Result<(MatrixCore, MatrixCore, Matrix
         .context("attachment not found")?;
     assert!(file["content"]["file"].is_object());
     assert_eq!(
+        file["content"]["cool.gravitas.river.device.v1"]["id"],
+        first.client.device_id().unwrap().as_str()
+    );
+    assert_eq!(
         second
             .download_attachment(file["content"].to_string())
             .await?,
@@ -1410,11 +1420,81 @@ async fn verify_recover_and_federate() -> Result<(MatrixCore, MatrixCore, Matrix
         recovered,
         "Recovery-key device did not decrypt historical messages"
     );
+    let restored: Value =
+        serde_json::from_str(&second.retry_decryption(&json!({"events":[raw]})).await?)?;
+    assert_eq!(
+        restored["events"][0]["content"]["body"],
+        "history before the second device"
+    );
+    Box::pin(one_scan_link(&first, &prefix, &room_id)).await?;
     Box::pin(temporary_device_receives_federated_message(&first, &prefix)).await?;
     println!(
         "RIVER MATRIX QR, cross-signing, backup recovery, historical decryption and encrypted attachment PASS"
     );
     Ok((first, second, third))
+}
+
+async fn one_scan_link(first: &MatrixCore, prefix: &str, room: &str) -> Result<()> {
+    let target_id = format!("LINK-{prefix}");
+    let target = device(&target_id).await?;
+    let first_id = first.client.device_id().unwrap().as_str();
+    step(&[first, &target]).await?;
+    let info: Value = serde_json::from_str(&first.security().await?)?;
+    assert!(
+        info["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["is_current"] == true && d["name"] == "Kitchen tablet")
+    );
+    let source_key = first.client.encryption().ed25519_key().await.unwrap();
+    let target_key = target.client.encryption().ed25519_key().await.unwrap();
+    let request: Value =
+        serde_json::from_str(&first.request_verification(target_id.clone()).await?)?;
+    let flow = request["id"].as_str().unwrap();
+    step(&[&target]).await?;
+    target
+        .verification_action(flow.into(), "accept".into())
+        .await?;
+    step(&[first]).await?;
+    let payload: Value =
+        serde_json::from_str(&first.link_payload(flow, &target_id, &target_key).await?)?;
+    let code = payload["code"].as_str().unwrap();
+    assert!(
+        target
+            .receive_link(flow, first_id, &target_key, code)
+            .await
+            .is_err()
+    );
+    target
+        .receive_link(flow, first_id, &source_key, code)
+        .await?;
+    step(&[first]).await?;
+    first
+        .verification_action(flow.into(), "confirm_qr".into())
+        .await?;
+    for _ in 0..24 {
+        step(&[first, &target]).await?;
+        let state: Value = serde_json::from_str(&target.security().await?)?;
+        if state["device_verified"] == true
+            && state["has_private_identity"] == true
+            && state["backup_enabled"] == true
+        {
+            let history: Value =
+                serde_json::from_str(&target.history(room.to_owned(), None).await?)?;
+            if history["events"].as_array().unwrap().iter().any(|event| {
+                event["content"]["body"] == "history before the second device"
+                    && event["content"]["cool.gravitas.river.device.v1"]["name"] == "Kitchen tablet"
+                    && event["river_encrypted"] == true
+            }) {
+                target.close(true).await?;
+                println!("RIVER single-scan QR payload and named device history PASS");
+                return Ok(());
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    anyhow::bail!("Linked device did not recover the named sender's message")
 }
 
 async fn temporary_device_receives_federated_message(

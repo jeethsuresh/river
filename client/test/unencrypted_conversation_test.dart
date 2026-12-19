@@ -9,7 +9,7 @@ import 'package:river/api.dart';
 import 'package:river/main.dart';
 import 'package:river/rich_composer.dart';
 
-import 'matrix_messaging_test.dart' show matrixProfile;
+import 'matrix_messaging_test.dart' show matrixProfile, MemoryMatrixStorage;
 import 'messaging_flows_test.dart' show FlowTransport, device, room;
 
 const secureRoom = '!secure:example.org';
@@ -128,6 +128,7 @@ Future<RiverApi> openConversation(
   List<Json>? roomSnapshot,
   List<Json>? delegated,
   bool directFriend = false,
+  bool deferred = false,
 }) async {
   final secure = dm('direct', secureRoom, encrypted: true);
   engine.roomList =
@@ -144,6 +145,14 @@ Future<RiverApi> openConversation(
       ];
   final saved = await device(engine);
   addTearDown(saved.dispose);
+  if (deferred) {
+    final values = (saved.storage as MemoryMatrixStorage).values;
+    final key = values.keys.single;
+    values[key] = jsonEncode({
+      ...jsonDecode(values[key]!) as Json,
+      'verification_deferred': true,
+    });
+  }
   final api = RiverApi(
     live: false,
     matrixEnabled: true,
@@ -180,6 +189,60 @@ Future<RiverApi> openConversation(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'deferred verification only opens a separate room on send and supports switching back',
+    () async {
+      final engine = FallbackTransport();
+      final api = await openConversation(engine, deferred: true);
+      expect(api.sendingUnencrypted('direct'), true);
+      expect(
+        engine.actions.where((a) => a['action'] == 'unencrypted_fallback'),
+        isEmpty,
+      );
+      await api.send('direct', 'm.room.message', {
+        'msgtype': 'm.text',
+        'body': 'Hello',
+      }, 'first');
+      expect(engine.sentEvents['first']?['room_id'], plainRoom);
+      api.chooseEncrypted('direct');
+      await api.send('direct', 'm.room.message', {
+        'msgtype': 'm.text',
+        'body': 'Protected',
+      }, 'second');
+      expect(engine.sentEvents['second']?['room_id'], secureRoom);
+    },
+  );
+
+  testWidgets(
+    'adjacent locked messages offer one verification and confirmed fallback',
+    (tester) async {
+      final engine = FallbackTransport();
+      final api = await openConversation(engine, disposeWithWidget: true);
+      api.events = [
+        for (var i = 0; i < 3; i++)
+          {
+            'event_id': 'locked-$i',
+            'type': 'm.room.encrypted',
+            'sender': bob,
+            'room_id': secureRoom,
+            'content': <String, dynamic>{'device_id': 'PHONE'},
+            'origin_server_ts': i,
+          },
+      ];
+      await tester.pumpWidget(RiverApp(api: api, boot: false));
+      await tester.pumpAndSettle();
+      expect(find.text('3 encrypted messages'), findsOneWidget);
+      expect(find.text('Verify session'), findsOneWidget);
+      await tester.tap(find.text('Send unencrypted'));
+      await tester.pumpAndSettle();
+      expect(api.sendingUnencrypted('direct'), false);
+      await tester.tap(find.text('Continue unencrypted'));
+      await tester.pumpAndSettle();
+      expect(api.sendingUnencrypted('direct'), true);
+      expect(engine.sentEvents, isEmpty);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 
   test(
     'opening a direct chat survives failed optional encryption setup',

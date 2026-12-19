@@ -218,7 +218,7 @@ class _ShareChatState extends State<_ShareChat> {
   Future<void> send() async {
     final body = draft.text.trim();
     if (sending || (body.isEmpty && !files.isNotEmpty)) return;
-    final wire = widget.app.messageWire(room);
+    var wire = widget.app.messageWire(room);
     bool current() =>
         mounted &&
         account == widget.app.accountKey &&
@@ -228,6 +228,9 @@ class _ShareChatState extends State<_ShareChat> {
       error = null;
     });
     try {
+      await widget.app.prepareSendMode(room);
+      wire = widget.app.messageWire(room);
+      if (!current()) return;
       if (files.isNotEmpty) {
         await widget.app.sendComposerFiles(room, files, current: current);
       }

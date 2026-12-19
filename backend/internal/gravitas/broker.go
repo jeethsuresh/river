@@ -30,7 +30,7 @@ func (c *Client) BrokerSession(ctx context.Context, code, verifier, subject, fam
 	if auth.RefreshToken != "" {
 		expires = time.Unix(auth.CheckExpires, 0)
 	}
-	value, _, err := c.encodeAppSession(auth, auth.AccessToken, expires)
+	value, _, err := c.EncodeAppSession(auth, auth.AccessToken, expires)
 	if err == nil {
 		storecatalog.Register(ctx, auth.Issuer, auth.CheckToken)
 	}

@@ -1,7 +1,7 @@
 import 'dart:async';
-import 'dart:typed_data';
 
-import 'package:file_picker/file_picker.dart';
+import 'device_link.dart';
+import 'device_link_widgets.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 
@@ -171,24 +171,7 @@ class _MatrixSecurityPanelState extends State<MatrixSecurityPanel> {
     String flow, {
     bool camera = false,
   }) async {
-    final Uint8List? bytes;
-    if (camera) {
-      bytes = await showDialog<Uint8List>(
-        context: context,
-        builder: (_) => const MatrixQrCamera(),
-      );
-    } else {
-      final file = await FilePicker.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: ['png', 'jpg', 'jpeg', 'webp'],
-        withData: true,
-      );
-      final selected = file?.files.single;
-      if (selected != null && selected.size > 16 * 1024 * 1024) {
-        throw StateError('Choose an image smaller than 16 MiB.');
-      }
-      bytes = selected?.bytes;
-    }
+    final bytes = await readDeviceImage(context, camera: camera);
     if (bytes == null || !mounted) return;
     await engine.scanVerificationImage(flow, bytes);
     if (mounted) {
@@ -235,6 +218,50 @@ class _MatrixSecurityPanelState extends State<MatrixSecurityPanel> {
             else if (snapshot == null)
               const LinearProgressIndicator(),
             if (snapshot != null) ...[
+              if (!widget.onboarding && snapshot!['device_verified'] == true)
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    FilledButton.icon(
+                      onPressed: busy
+                          ? null
+                          : () => run(
+                              (_) => scanDeviceCode(context, messaging, true),
+                            ),
+                      icon: const Icon(Icons.qr_code_scanner),
+                      label: const Text('Scan device code'),
+                    ),
+                    TextButton(
+                      onPressed: busy
+                          ? null
+                          : () => run(
+                              (_) => scanDeviceCode(context, messaging, false),
+                            ),
+                      child: const Text('Read device code image'),
+                    ),
+                  ],
+                ),
+              if (widget.onboarding ||
+                  snapshot!['device_verified'] != true ||
+                  messaging.verificationDeferred)
+                FilledButton.icon(
+                  onPressed: busy
+                      ? null
+                      : () => run(
+                          (_) => showDeviceCode(
+                            context,
+                            messaging,
+                            deviceName:
+                                (snapshot!['devices'] as List)
+                                        .cast<MatrixJson>()
+                                        .where((d) => d['is_current'] == true)
+                                        .firstOrNull?['name']
+                                    as String?,
+                          ),
+                        ),
+                  icon: const Icon(Icons.qr_code),
+                  label: const Text('Verify session'),
+                ),
               SelectableText('This device: ${snapshot!['device_id']}'),
               Text(
                 snapshot!['device_verified'] == true
@@ -296,7 +323,7 @@ class _MatrixSecurityPanelState extends State<MatrixSecurityPanel> {
                     ],
                   ),
                 ),
-              if (widget.onboarding) ...[
+              if (widget.onboarding || messaging.verificationDeferred) ...[
                 if (matrixDeviceVerificationComplete(snapshot!) &&
                     recoveryKey == null)
                   FilledButton(
@@ -305,16 +332,22 @@ class _MatrixSecurityPanelState extends State<MatrixSecurityPanel> {
                         : () => run(
                             (_) => messaging.completeDeviceVerification(),
                           ),
-                    child: const Text('Continue to River'),
+                    child: Text(
+                      widget.onboarding
+                          ? 'Continue to River'
+                          : 'Finish verification',
+                    ),
                   )
-                else if (snapshot!['device_verified'] != true)
+                else if (widget.onboarding &&
+                    snapshot!['device_verified'] != true)
                   for (final device
                       in (snapshot!['devices'] as List).cast<MatrixJson>())
                     if (device['is_current'] != true &&
                         (device['verified'] == true ||
                             device['cross_signed'] == true))
                       deviceRow(device),
-              ] else ...[
+              ],
+              if (!widget.onboarding) ...[
                 const SizedBox(height: 20),
                 const Divider(),
                 const SizedBox(height: 16),
@@ -363,12 +396,60 @@ class _MatrixSecurityPanelState extends State<MatrixSecurityPanel> {
     ];
   }
 
+  Future<void> rename(MatrixJson device) async {
+    var name = device['name'] as String? ?? defaultDeviceName;
+    final selected = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, rebuild) => AlertDialog(
+          scrollable: true,
+          title: const Text('Rename device'),
+          content: DeviceNameField(
+            initial: name,
+            onChanged: (value) => rebuild(() => name = value),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: validDeviceName(name)
+                  ? () => Navigator.pop(ctx, name.trim())
+                  : null,
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (selected != null && mounted) {
+      await run((engine) async {
+        await engine.action({
+          'action': 'rename_device',
+          'device': device['device_id'],
+          'name': selected,
+        });
+        if (mounted &&
+            device['is_current'] == true &&
+            messaging.connected &&
+            messaging.transport == engine) {
+          messaging.deviceName = selected;
+        }
+      });
+    }
+  }
+
   Widget deviceRow(MatrixJson device) => ListTile(
     key: ValueKey(device['device_id']),
     contentPadding: EdgeInsets.zero,
-    leading: Icon(
-      device['verified'] == true ? Icons.verified_user_outlined : Icons.devices,
-    ),
+    leading: widget.onboarding
+        ? null
+        : IconButton(
+            tooltip: 'Rename device',
+            icon: const Icon(Icons.edit_outlined),
+            onPressed: busy ? null : () => rename(device),
+          ),
     title: Text(
       '${device['name'] ?? device['device_id']}${device['is_current'] == true ? ' (this device)' : ''}',
     ),

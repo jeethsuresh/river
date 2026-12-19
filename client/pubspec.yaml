@@ -1,7 +1,7 @@
 name: river
 publish_to: none
 description: River — Gravitas spaces and conversations.
-version: 0.16.14+52
+version: 0.17.0+53
 environment:
   sdk: ^3.10.0
 dependencies:
@@ -25,6 +25,7 @@ dependencies:
   web: ^1.1.1
   pasteboard: 0.6.2
   pointycastle: ^4.0.0
+  qr: 3.0.2
 dev_dependencies:
   integration_test:
     sdk: flutter

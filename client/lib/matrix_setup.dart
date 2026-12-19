@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'api.dart';
+import 'device_link.dart';
+import 'device_link_widgets.dart';
 import 'matrix_security_widgets.dart';
 
 /// Finishes device setup before the account can enter River's messaging UI.
@@ -12,6 +14,7 @@ class MatrixSetup extends StatefulWidget {
 
 class _MatrixSetupState extends State<MatrixSetup> {
   bool busy = false;
+  String deviceName = defaultDeviceName;
   bool temporary = false;
   int attempt = 0;
   String? error;
@@ -24,7 +27,10 @@ class _MatrixSetupState extends State<MatrixSetup> {
       error = null;
     });
     try {
-      await widget.app.connectMessaging(temporary: temporary);
+      await widget.app.connectMessaging(
+        temporary: temporary,
+        deviceName: deviceName.trim(),
+      );
     } catch (e) {
       if (mounted && current == attempt) setState(() => error = '$e');
     } finally {
@@ -74,9 +80,39 @@ class _MatrixSetupState extends State<MatrixSetup> {
                         messaging: app.matrix,
                         onboarding: true,
                       ),
+                      if (app.matrix.needsDeviceVerification)
+                        TextButton(
+                          onPressed: busy
+                              ? null
+                              : () async {
+                                  if (!await confirmLink(
+                                        context,
+                                        'Continue unencrypted?',
+                                        'New messages and files from this device in supported private chats will use a separate unencrypted room. Homeservers can read them. Participants may receive invitations. You can verify later in Settings. Old encrypted messages stay locked.',
+                                        'Continue unencrypted',
+                                      ) ||
+                                      !mounted) {
+                                    return;
+                                  }
+                                  try {
+                                    await app.matrix.deferVerification();
+                                  } catch (_) {
+                                    if (mounted) {
+                                      setState(
+                                        () => error =
+                                            'Unable to save this choice. Try again.',
+                                      );
+                                    }
+                                  }
+                                },
+                          child: const Text(
+                            'Continue without a verified device',
+                          ),
+                        ),
+                      if (error != null) Text(error!),
                     ] else ...[
                       const Text(
-                        'River uses Matrix to send and receive messages. Connect this device before continuing to your conversations.',
+                        'Connect this device to send and receive messages.',
                       ),
                       const SizedBox(height: 20),
                       if (connecting) ...[
@@ -97,6 +133,12 @@ class _MatrixSetupState extends State<MatrixSetup> {
                       ],
                       const SizedBox(height: 16),
                       if (!connecting && !waitingForApproval)
+                        DeviceNameField(
+                          initial: deviceName,
+                          onChanged: (name) =>
+                              setState(() => deviceName = name),
+                        ),
+                      if (!connecting && !waitingForApproval)
                         CheckboxListTile(
                           contentPadding: EdgeInsets.zero,
                           value: temporary,
@@ -104,7 +146,7 @@ class _MatrixSetupState extends State<MatrixSetup> {
                               setState(() => temporary = value!),
                           title: const Text('Temporary session'),
                           subtitle: const Text(
-                            'For shared devices. River keeps message keys in memory. End the temporary session to sign out of River.',
+                            'On a shared device, keep keys in memory until sign-out.',
                           ),
                         ),
                       if (waitingForApproval)
@@ -117,7 +159,9 @@ class _MatrixSetupState extends State<MatrixSetup> {
                       else
                         FilledButton.icon(
                           key: const ValueKey('complete-matrix-setup'),
-                          onPressed: connecting ? null : connect,
+                          onPressed: connecting || !validDeviceName(deviceName)
+                              ? null
+                              : connect,
                           icon: const Icon(Icons.lock_outline),
                           label: Text(
                             connecting

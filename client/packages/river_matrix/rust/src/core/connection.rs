@@ -433,16 +433,19 @@ impl MatrixCore {
             .buffered(8)
             .try_collect()
             .await?;
-        let verified = self
+        let own_device = self
             .client
             .encryption()
             .get_own_device()
             .await
             .ok()
-            .flatten()
+            .flatten();
+        let verified = own_device
+            .as_ref()
             .is_some_and(|device| device.is_verified());
+        let name = own_device.as_ref().and_then(|device| device.display_name());
         Ok(json!({"rooms": rooms, "user_id": self.own_user,
-            "device_id": self.client.device_id(), "device_verified": verified})
+            "device_id": self.client.device_id(), "device_name":name,"device_verified": verified})
         .to_string())
     }
 
@@ -583,6 +586,11 @@ impl MatrixCore {
                 let mut value: Value = serde_json::from_str(event.raw().json().get())?;
                 value["room_id"] = json!(room.room_id());
                 value["river_encrypted"] = json!(event.encryption_info().is_some());
+                value["river_sender_device"] = json!(
+                    event
+                        .encryption_info()
+                        .and_then(|info| info.sender_device.as_ref())
+                );
                 Ok(value)
             })
             .collect();
@@ -610,10 +618,13 @@ impl MatrixCore {
         transaction: String,
     ) -> Result<String> {
         let room = self.writable_room(&room)?;
-        let content: Value = serde_json::from_str(&content)?;
+        let mut content: Value = serde_json::from_str(&content)?;
         ensure!(content.is_object(), "Message content must be an object");
         room.request_encryption_state().await.map_err(sdk_error)?;
         self.check_fallback_send(&room).await?;
+        if matches!(event_type.as_str(), "m.room.message" | "m.sticker") {
+            content["cool.gravitas.river.device.v1"] = self.sender_device().await;
+        }
         let transaction: matrix_sdk::ruma::OwnedTransactionId = transaction.into();
         let response = match room
             .send_raw(&event_type, content)
@@ -640,6 +651,24 @@ impl MatrixCore {
             data[key].as_str().with_context(|| format!("Missing {key}"))
         };
         match text("action")? {
+            "retry_decryption" => return self.retry_decryption(&data).await,
+            "rename_device" => return self.rename_device(text("device")?, text("name")?).await,
+            "read_link_image" => return super::security::read_link_image(text("image")?),
+            "link_payload" => {
+                return self
+                    .link_payload(text("flow")?, text("device")?, text("fingerprint")?)
+                    .await;
+            }
+            "receive_link" => {
+                return self
+                    .receive_link(
+                        text("flow")?,
+                        text("device")?,
+                        text("fingerprint")?,
+                        text("code")?,
+                    )
+                    .await;
+            }
             "composer_upload" => return self.composer_upload(&data).await,
             "avatar" => return self.avatar(text("url")?).await,
             "notification" => return self.notification(text("room")?, text("event")?).await,
