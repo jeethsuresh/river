@@ -49,6 +49,20 @@ Future<Json> login(String device, {String user = 'deactclient'}) => request(
     'device_id': 'WEB-$device-$prefix',
   },
 );
+Future<void> waitForHomeserver() async {
+  // Chromium can cancel requests while it observes a new container interface.
+  // Wait with a read-only request before starting the test's state changes.
+  for (var attempt = 1; ; attempt++) {
+    await Future<void>.delayed(const Duration(seconds: 2));
+    try {
+      await request('GET', '/_matrix/client/versions', expectedStatus: 200);
+      return;
+    } on http.ClientException {
+      if (attempt == 5) rethrow;
+    }
+  }
+}
+
 Future<MatrixConnection> open(Json session, String name) =>
     MatrixConnection.open(
       homeserver: homeserver,
@@ -96,6 +110,9 @@ Future<void> main() async {
   progress(phase);
   try {
     await RustLib.init();
+    progress('homeserver readiness');
+    await waitForHomeserver();
+    progress('first device login');
     final firstSession = await login('A');
     var first = await open(firstSession, 'A');
     await sync(first, firstSession);

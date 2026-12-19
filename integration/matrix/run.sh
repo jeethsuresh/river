@@ -60,8 +60,11 @@ docker run -d --name "$name-synapse" --network "$name" --network-alias reference
   --user 0 --security-opt label=disable --read-only --tmpfs /data:rw --tmpfs /tmp:rw \
   -v "$fixtures:/fixtures:ro" --entrypoint sh "$reference_image" -ec "$synapse_start" >/dev/null
 for attempt in $(seq 1 90); do
-  if docker exec "$name-synapse" python -c 'import ssl, urllib.request; urllib.request.urlopen("https://reference.test:8448/_matrix/client/versions", context=ssl.create_default_context(cafile="/fixtures/ca.pem"), timeout=2).close()' >/dev/null 2>&1; then break; fi
-  if [[ $(docker inspect -f '{{.State.Running}}' "$name-synapse") != true ]] || (( attempt == 90 )); then exit 1; fi
+  if probe_output=$(docker exec "$name-synapse" python -c 'import ssl, urllib.request; urllib.request.urlopen("https://reference.test:8448/_matrix/client/versions", context=ssl.create_default_context(cafile="/fixtures/ca.pem"), timeout=2).close()' 2>&1); then break; fi
+  if [[ $(docker inspect -f '{{.State.Running}}' "$name-synapse") != true ]] || (( attempt == 90 )); then
+    printf 'Synapse %s readiness probe failed:\n%s\n' "$reference_mode" "$probe_output" >&2
+    exit 1
+  fi
   sleep 1
 done
 docker run -d --name "$name-native" --network "$name" --network-alias native.test --init \

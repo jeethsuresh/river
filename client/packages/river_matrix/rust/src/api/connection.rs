@@ -80,7 +80,7 @@ impl MatrixConnection {
         session: Option<String>,
     ) -> Result<Self> {
         #[cfg(any(target_os = "ios", test))]
-        let core = if crate::ios::configuration(&store)?.is_some() {
+        let core = if !store.is_empty() && crate::ios::configuration(&store)?.is_some() {
             let _lock = crate::ios::shared_lock(&store).await?;
             crate::ios::open(
                 &crate::ios::configuration(&store)?.context("Notification session unavailable")?,

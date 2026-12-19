@@ -133,6 +133,9 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/matrix/callback":
 		s.matrixCallback(w, r)
 		return
+	case "/matrix/return-to-tab":
+		matrixReturnToTab(w, r)
+		return
 	case "/healthz":
 		respond(w, 200, map[string]string{"status": "ok", "app": "River"})
 		return

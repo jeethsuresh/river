@@ -37,7 +37,7 @@ func (s *server) matrixNew(w http.ResponseWriter, r *http.Request, session gravi
 		Challenge string `json:"challenge"`
 		Platform  string `json:"platform"`
 	}
-	if decode(r, &input) != nil || (input.Platform != "web" && input.Platform != "native") {
+	if decode(r, &input) != nil || (input.Platform != "web" && input.Platform != "web_temporary" && input.Platform != "native") {
 		fail(w, 400, "invalid_request")
 		return
 	}
@@ -129,7 +129,23 @@ func (s *server) matrixCallback(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, s.auth.AppURL+"/?matrixLink="+url.QueryEscape(id), http.StatusSeeOther)
 		return
 	}
+	if platform == "web_temporary" {
+		// The original tab holds the verifier in memory and polls for approval.
+		// Keep the sign-in token out of the resulting URL and response body.
+		http.Redirect(w, r, "/matrix/return-to-tab", http.StatusSeeOther)
+		return
+	}
 	returnToApp(w, "matrix", "Matrix sign-in finished")
+}
+
+func matrixReturnToTab(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write([]byte(`<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Return to River</title><main><h1>Return to River</h1><p>Close this tab and return to the original River tab to finish connecting.</p></main></html>`))
 }
 
 func (s *server) matrixPoll(w http.ResponseWriter, r *http.Request, session gravitas.AppSession) {

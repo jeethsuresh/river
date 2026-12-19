@@ -2,15 +2,15 @@
   "name": "River",
   "directory": "client",
   "engine": "flutter",
-  "version": "0.16.13",
-  "versionCode": 16013,
+  "version": "0.16.14",
+  "versionCode": 16014,
   "flutterVersion": "3.47.7",
   "flutterRevision": "abaf9c523780a608bd46686fd5e53740a07077f8",
   "defines": [],
   "changes": [
-    "Open Settings as a full screen with separate sections for your account, messaging, and device security.",
-    "See only devices active in the last hour in River sessions, sorted by device ID. Devices without recent activity data stay hidden.",
-    "Messages from other days now show the date alongside the time."
+    "Verify new devices during setup. Scan a QR code with either device, compare numbers, or use your recovery key. Existing devices keep their sessions.",
+    "Use a temporary session on a shared device to keep Matrix keys in memory. End the session to sign out and remove the device when online.",
+    "If encryption is unavailable, River keeps your draft in the original conversation so you can retry."
   ],
   "schemaVersion": 1,
   "slug": "river",

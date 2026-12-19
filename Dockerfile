@@ -4,7 +4,8 @@ RUN rustup target add wasm32-unknown-unknown \
     && cargo install --locked wasm-bindgen-cli --version 0.2.129
 WORKDIR /src/client/packages/river_matrix/rust
 COPY client/packages/river_matrix/rust/ ./
-RUN cargo build --release --locked --target wasm32-unknown-unknown \
+# Cold runners can take longer than Cargo's default 30 seconds to fetch a crate.
+RUN CARGO_HTTP_TIMEOUT=120 CARGO_NET_RETRY=5 cargo build --release --locked --target wasm32-unknown-unknown \
     && wasm-bindgen target/wasm32-unknown-unknown/release/river_matrix_core.wasm \
        --target no-modules --no-typescript --out-name river_matrix_core --out-dir /out/pkg
 
@@ -38,7 +39,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends chromium python
     && rm -rf /var/lib/apt/lists/*
 COPY --from=matrix-web-build /out/pkg /src/client/web/pkg
 COPY scripts/test-matrix-browser.sh /src/scripts/test-matrix-browser.sh
-RUN CHROME_EXECUTABLE=/usr/bin/chromium flutter test --no-pub --platform chrome test/username_login_test.dart
+RUN CHROME_EXECUTABLE=/usr/bin/chromium flutter test --no-pub --platform chrome test/username_login_test.dart test/temporary_matrix_session_test.dart
 RUN bash /src/scripts/test-matrix-browser.sh
 
 FROM flutter-sdk AS matrix-browser-interop-client

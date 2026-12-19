@@ -20,4 +20,4 @@ bash integration/matrix/run.sh river-matrix-server:test river-matrix-client:test
 bash integration/matrix/run.sh river-matrix-server:test river-matrix-client:test .matrix-server '' legacy
 ```
 
-The modern run also exercises device verification, recovery, encrypted browser storage, private-room access by a separate account, and device-specific logout. The legacy run exercises the federation regression with the Synapse 1.56 fixture and negotiated room versions.
+The modern run also reopens an existing Matrix device and its encrypted SQLite history, verifies devices with the QR code in both directions, recovers history with a recovery key, and checks that Synapse can deliver a Megolm message to a newly verified memory-only device. Ending that session removes its Matrix device while leaving the original device connected. The suite also exercises encrypted browser storage and private-room access by a separate account. The legacy run exercises the federation regression with the Synapse 1.56 fixture and negotiated room versions.
