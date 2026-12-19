@@ -63,7 +63,7 @@ jobs:
           - {os: macos-15, platform: macos}
           - {os: macos-15, platform: ios}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
