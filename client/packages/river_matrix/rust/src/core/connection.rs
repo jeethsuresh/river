@@ -71,6 +71,7 @@ pub struct MatrixCore {
     #[cfg(any(target_os = "ios", test))]
     pub(crate) ios_store: Option<String>,
     pub(crate) local_key: Option<zeroize::Zeroizing<String>>,
+    temporary: bool,
     pub(crate) own_user: OwnedUserId,
     sliding: Mutex<Option<SlidingSync>>,
     connection_id: String,
@@ -99,9 +100,12 @@ impl MatrixCore {
                 && origin.fragment().is_none(),
             "Invalid Matrix homeserver"
         );
+        // An empty store location is a fresh, memory-only device. Never
+        // restore persisted credentials into it or configure a disk store.
+        ensure!(store_key.len() >= 32, "Invalid local Matrix store key");
         ensure!(
-            !store.is_empty() && store_key.len() >= 32,
-            "Invalid local Matrix store"
+            !store.is_empty() || session.is_none(),
+            "A temporary Matrix device cannot be restored"
         );
         let own_user = UserId::parse(expected_user)?;
         let session: Option<MatrixSession> =
@@ -139,14 +143,23 @@ impl MatrixCore {
             builder
         };
         #[cfg(not(target_family = "wasm"))]
-        let builder = builder
-            .user_agent("River/Matrix")
-            .sqlite_store(&store, Some(&store_key));
+        let builder = {
+            let builder = builder.user_agent("River/Matrix");
+            if store.is_empty() {
+                builder
+            } else {
+                builder.sqlite_store(&store, Some(&store_key))
+            }
+        };
         #[cfg(target_family = "wasm")]
-        let builder = builder.indexeddb_store(&store, Some(&store_key));
+        let builder = if store.is_empty() {
+            builder
+        } else {
+            builder.indexeddb_store(&store, Some(&store_key))
+        };
         let client = builder.build().await.map_err(sdk_error)?;
         #[cfg(any(target_os = "ios", test))]
-        let ios_shared = crate::ios::configuration(&store)?.is_some();
+        let ios_shared = !store.is_empty() && crate::ios::configuration(&store)?.is_some();
         #[cfg(any(target_os = "ios", test))]
         if ios_shared {
             let saved_store = store.clone();
@@ -177,6 +190,7 @@ impl MatrixCore {
                 .await;
         }
         let mut core = Self::from_client(client, own_user, holder);
+        core.temporary = store.is_empty();
         #[cfg(any(target_os = "ios", test))]
         {
             core.ios_store = ios_shared.then_some(store);
@@ -216,6 +230,7 @@ impl MatrixCore {
             #[cfg(any(target_os = "ios", test))]
             ios_store: None,
             local_key: None,
+            temporary: false,
             own_user,
             verification_flows,
             device_activity: Mutex::default(),
@@ -249,7 +264,11 @@ impl MatrixCore {
         self.client
             .matrix_auth()
             .login_token(&login_token)
-            .initial_device_display_name("River")
+            .initial_device_display_name(if self.temporary {
+                "River (temporary)"
+            } else {
+                "River"
+            })
             .request_refresh_token()
             .send()
             .await

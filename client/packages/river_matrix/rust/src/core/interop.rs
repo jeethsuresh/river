@@ -334,12 +334,16 @@ async fn federated_round_trip(host: &MatrixCore, joiner: &MatrixCore, room: &Roo
                 .await?,
         )?;
         let media_event = EventId::parse(
-            result["event_id"].as_str().context("Missing composer event")?,
+            result["event_id"]
+                .as_str()
+                .context("Missing composer event")?,
         )?;
         let received = decrypted_event(recipient, room, &media_event).await?;
         assert_encrypted_wire_event(recipient, room, &media_event, name).await?;
         assert_eq!(
-            recipient.download_attachment(received["content"].to_string()).await?,
+            recipient
+                .download_attachment(received["content"].to_string())
+                .await?,
             bytes
         );
     }
@@ -1144,7 +1148,23 @@ async fn encrypted_notification_previews(first: &MatrixCore) -> Result<()> {
 #[ignore = "requires the isolated Gravitas/Synapse fixture; run integration/matrix/run.sh"]
 async fn qr_verification_recovers_historical_encrypted_messages() -> Result<()> {
     let prefix = uuid::Uuid::new_v4().simple().to_string();
-    let first = device(&format!("RIVER-A-{prefix}")).await?;
+    let homeserver = "https://native.test:8448".to_owned();
+    let store = std::env::temp_dir().join(format!("river-upgrade-{prefix}"));
+    let store = store.to_str().context("Matrix test store path")?.to_owned();
+    let passphrase = "isolated-test-store-passphrase-long-enough".to_owned();
+    let client = fixture_client_at(
+        &homeserver,
+        |builder| builder,
+        Some(std::path::Path::new(&store)),
+    )
+    .await?;
+    client
+        .matrix_auth()
+        .login_username("cryptoalice", "password123")
+        .device_id(&format!("RIVER-A-{prefix}"))
+        .send()
+        .await?;
+    let first = fixture_core(client)?;
     step(&[&first]).await?;
     let mut recovery: Value = serde_json::from_str(&first.setup_recovery(None).await?)?;
     if let Some(auth) = recovery.get("authentication") {
@@ -1214,6 +1234,21 @@ async fn qr_verification_recovers_historical_encrypted_messages() -> Result<()> 
         first.client.encryption().backups().wait_for_steady_state(),
     )
     .await??;
+    // Reopen the pre-onboarding SQLite store and Matrix login with the current
+    // client before reusing its existing device identity to approve a peer.
+    let user = first.own_user.to_string();
+    let device_id = first.client.device_id().unwrap().to_owned();
+    let session = first.credentials().await?;
+    first.close(false).await?;
+    drop(room);
+    drop(first);
+    let first = MatrixCore::open(homeserver, user, store, passphrase, Some(session)).await?;
+    assert_eq!(first.client.device_id(), Some(device_id.as_ref()));
+    let previous: Value = serde_json::from_str(&first.history(room_id.clone(), None).await?)?;
+    assert!(previous["events"].as_array().unwrap().iter().any(|event| {
+        event["event_id"] == event_id.as_str()
+            && event["content"]["body"] == "history before the second device"
+    }));
     let second = device(&format!("RIVER-B-{prefix}")).await?;
     step(&[&first, &second]).await?;
     let request: Value = serde_json::from_str(
@@ -1324,7 +1359,7 @@ async fn qr_verification_recovers_historical_encrypted_messages() -> Result<()> 
     for _ in 0..3 {
         step(&[&first, &second]).await?;
     }
-    let files: Value = serde_json::from_str(&second.history(room_id, None).await?)?;
+    let files: Value = serde_json::from_str(&second.history(room_id.clone(), None).await?)?;
     let file = files["events"]
         .as_array()
         .unwrap()
@@ -1346,8 +1381,7 @@ async fn qr_verification_recovers_historical_encrypted_messages() -> Result<()> 
     assert_eq!(status["identity_verified"], true);
     let mut recovered = false;
     for _ in 0..20 {
-        let history: Value =
-            serde_json::from_str(&third.history(room.room_id().to_string(), None).await?)?;
+        let history: Value = serde_json::from_str(&third.history(room_id.clone(), None).await?)?;
         if history["events"].as_array().unwrap().iter().any(|e| {
             e["event_id"] == event["event_id"]
                 && e["content"]["body"] == "history before the second device"
@@ -1362,6 +1396,7 @@ async fn qr_verification_recovers_historical_encrypted_messages() -> Result<()> 
         recovered,
         "Recovery-key device did not decrypt historical messages"
     );
+    temporary_device_receives_federated_message(&first, &prefix).await?;
     Box::pin(direct_room_permissions(&first)).await?;
     automatic_room_replacements(&first).await?;
     restored_member_cache(&first).await?;
@@ -1372,5 +1407,151 @@ async fn qr_verification_recovers_historical_encrypted_messages() -> Result<()> 
     println!(
         "RIVER MATRIX QR, cross-signing, backup recovery, historical decryption and encrypted attachment PASS"
     );
+    Ok(())
+}
+
+async fn temporary_device_receives_federated_message(
+    trusted: &MatrixCore,
+    prefix: &str,
+) -> Result<()> {
+    let home = "https://native.test:8448".to_owned();
+    let temporary = MatrixCore::open(
+        home.clone(),
+        trusted.own_user.to_string(),
+        String::new(),
+        "isolated-test-store-passphrase-long-enough".into(),
+        None,
+    )
+    .await?;
+    let name = format!("RIVER-TEMP-{prefix}");
+    temporary
+        .client
+        .matrix_auth()
+        .login_username("cryptoalice", "password123")
+        .device_id(&name)
+        .send()
+        .await?;
+    step(&[trusted, &temporary]).await?;
+
+    // Reverse the QR direction from the permanent device test. The new device
+    // shows the code and the existing trusted device scans it.
+    let request: Value = serde_json::from_str(
+        &temporary
+            .request_verification(trusted.client.device_id().unwrap().to_string())
+            .await?,
+    )?;
+    let flow = request["id"].as_str().context("QR flow ID")?.to_owned();
+    step(&[trusted]).await?;
+    trusted
+        .verification_action(flow.clone(), "accept".into())
+        .await?;
+    step(&[&temporary]).await?;
+    let code: Value = serde_json::from_str(&temporary.verification_qr(flow.clone()).await?)?;
+    trusted
+        .scan_verification_image(flow.clone(), image(&code)?)
+        .await?;
+    step(&[&temporary]).await?;
+    let status: Value = serde_json::from_str(&temporary.security().await?)?;
+    assert_eq!(status["device_verified"], false);
+    temporary
+        .verification_action(flow, "confirm_qr".into())
+        .await?;
+    let mut verified = false;
+    for _ in 0..12 {
+        step(&[trusted, &temporary]).await?;
+        let status: Value = serde_json::from_str(&temporary.security().await?)?;
+        if status["device_verified"] == true {
+            verified = true;
+            break;
+        }
+    }
+    assert!(
+        verified,
+        "The temporary device should be cross-signed when it displays the QR code"
+    );
+
+    let remote = synapse_device().await?;
+    let room = remote.client.create_dm(&trusted.own_user).await?;
+    let id = room.room_id();
+    let mut invite = None;
+    for _ in 0..15 {
+        step(&[trusted, &remote]).await?;
+        if let Some(room) = trusted
+            .client
+            .get_room(id)
+            .filter(|r| r.state() == RoomState::Invited)
+        {
+            invite = Some(room);
+            break;
+        }
+    }
+    invite
+        .context("Federated invite did not reach the account")?
+        .join()
+        .await?;
+    step(&[trusted, &temporary, &remote]).await?;
+    let body = "A federated message to a newly verified temporary device";
+    let event: Value = serde_json::from_str(
+        &remote
+            .send(
+                id.to_string(),
+                "m.room.message".into(),
+                json!({"msgtype": "m.text", "body": body}).to_string(),
+                format!("temp-{prefix}"),
+            )
+            .await?,
+    )?;
+    let event_id = EventId::parse(event["event_id"].as_str().context("Federated event ID")?)?;
+    assert_eq!(event["river_encrypted"], true);
+    assert_encrypted_wire_event(&remote, id, &event_id, body).await?;
+    let mut received = false;
+    for _ in 0..15 {
+        step(&[&temporary]).await?;
+        let history: Value = serde_json::from_str(&temporary.history(id.to_string(), None).await?)?;
+        if history["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["event_id"] == event_id.as_str() && event["content"]["body"] == body)
+        {
+            received = true;
+            break;
+        }
+    }
+    assert!(
+        received,
+        "The temporary device did not decrypt the federated message"
+    );
+
+    let session = temporary.credentials().await?;
+    temporary.close(true).await?;
+    assert!(temporary.credentials().await.is_err());
+    let devices = trusted.client.devices().await?;
+    assert!(
+        !devices
+            .devices
+            .iter()
+            .any(|device| device.device_id.as_str() == name)
+    );
+    assert!(
+        devices
+            .devices
+            .iter()
+            .any(|device| Some(device.device_id.as_ref()) == trusted.client.device_id())
+    );
+    assert!(
+        MatrixCore::open(
+            home,
+            trusted.own_user.to_string(),
+            String::new(),
+            "isolated-test-store-passphrase-long-enough".into(),
+            Some(session),
+        )
+        .await
+        .is_err(),
+        "Temporary sessions must not be restored"
+    );
+    remote.close(true).await?;
+    println!("RIVER MATRIX upgraded SQLite session and temporary QR onboarding over Synapse PASS");
     Ok(())
 }

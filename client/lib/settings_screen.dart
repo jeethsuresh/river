@@ -192,7 +192,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
         OutlinedButton.icon(
           onPressed: widget.onSignOut,
           icon: const Icon(Icons.logout),
-          label: const Text('Sign out of River'),
+          label: Text(
+            app.matrixEnabled && app.matrix.temporary
+                ? 'End temporary session'
+                : 'Sign out of River',
+          ),
         ),
       ],
     );

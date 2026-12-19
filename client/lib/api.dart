@@ -479,17 +479,19 @@ class RiverApi extends ChangeNotifier {
 
   bool get matrixConnected => _matrix?.connected ?? false;
   bool get requiresMatrixSetup =>
-      user != null && matrixEnabled && !matrixConnected;
+      user != null &&
+      matrixEnabled &&
+      (!matrixConnected || matrix.needsDeviceVerification);
   bool get finishingNativeSignIn => !kIsWeb && user == null && token != null;
 
-  Future<void> connectMessaging() async {
+  Future<void> connectMessaging({bool temporary = false}) async {
     final profile = user;
     if (profile == null || !matrixEnabled) return;
     final account = accountKey;
     final generation = _generation;
-    await matrix.bind(profile);
+    await matrix.bind(profile, resumeSaved: !temporary);
     if (account != accountKey || generation != _generation || _disposed) return;
-    await matrix.connect();
+    await matrix.connect(temporary: temporary);
     if (account == accountKey && generation == _generation && matrixConnected) {
       await refresh();
     }
@@ -801,7 +803,6 @@ class RiverApi extends ChangeNotifier {
   final _historyCursors = <String, String?>{};
   final _unencryptedRoutes = <String, String>{};
   final _pendingSendWires = <String, String>{};
-  final _fallbackSendOrigins = <String, String>{};
   final _conversationSetup = <String, Future<void>>{};
   final _pendingEchoes = <String>{};
   List<Json> groups = [],
@@ -854,7 +855,6 @@ class RiverApi extends ChangeNotifier {
     _historyCursors.clear();
     _unencryptedRoutes.clear();
     _pendingSendWires.clear();
-    _fallbackSendOrigins.clear();
     _conversationSetup.clear();
     _pendingEchoes.clear();
     events = [];
@@ -2543,19 +2543,11 @@ class RiverApi extends ChangeNotifier {
         'Peer attachments are no longer supported. Attach the file again with Matrix.',
       );
     }
-    final intendedWire = wire;
     final result = !delegatedContent && matrixConnected && wire != null
         ? await _sendOnMatrix(
-            id,
             wire,
             txn,
-            allowFallback: type == 'm.room.message',
-            (route, engine) => engine.send(
-              route,
-              type,
-              _contentForRoute(content, intendedWire!, route),
-              txn,
-            ),
+            (route, engine) => engine.send(route, type, content, txn),
           )
         : await request(
             delegatedContent
@@ -2574,9 +2566,7 @@ class RiverApi extends ChangeNotifier {
             'room_id': wire ?? id,
             'sender': user?['user_id'],
             'type': type,
-            'content': intendedWire == null || wire == null
-                ? content
-                : _contentForRoute(content, intendedWire, wire),
+            'content': content,
             'origin_server_ts': DateTime.now().millisecondsSinceEpoch,
             'river_encrypted': result['river_encrypted'] ?? wireEncrypted(wire),
           },
@@ -2592,22 +2582,11 @@ class RiverApi extends ChangeNotifier {
     return result;
   }
 
-  Json _contentForRoute(Json content, String source, String destination) {
-    if (source == destination) return content;
-    final relation = content['m.relates_to'] as Json?;
-    if (relation?['rel_type'] != 'm.thread') return content;
-    return {...content}
-      ..remove('m.relates_to')
-      ..[riverThreadRelation] = {...relation!, 'room_id': source};
-  }
-
   Future<Json> _sendOnMatrix(
-    String id,
-    String requestedWire,
+    String wire,
     String txn,
-    Future<Json> Function(String wire, MatrixTransport engine) send, {
-    required bool allowFallback,
-  }) async {
+    Future<Json> Function(String wire, MatrixTransport engine) send,
+  ) async {
     final generation = _generation;
     final engine = matrix.transport;
     void guard() {
@@ -2619,9 +2598,7 @@ class RiverApi extends ChangeNotifier {
     }
 
     final attemptedWire = _pendingSendWires[txn];
-    var wire = attemptedWire ?? requestedWire;
-    final fallbackOrigin = _fallbackSendOrigins[txn];
-    if (wire != requestedWire && fallbackOrigin != requestedWire) {
+    if (attemptedWire != null && wire != attemptedWire) {
       throw StateError(
         'This draft was already attempted in another send mode. Switch back to retry it.',
       );
@@ -2631,14 +2608,10 @@ class RiverApi extends ChangeNotifier {
       await setup;
       guard();
     }
-    if (fallbackOrigin != null) {
-      await matrix.ensureJoinedRoom(wire, fallbackFor: fallbackOrigin);
-      guard();
-    }
     await matrix.ensureWritableRoom(wire);
     guard();
     _pendingSendWires[txn] = wire;
-    var result = await send(wire, engine);
+    final result = await send(wire, engine);
     guard();
     if (result['encryption_unavailable'] == true) {
       if (attemptedWire != null) {
@@ -2647,29 +2620,11 @@ class RiverApi extends ChangeNotifier {
         );
       }
       _pendingSendWires.remove(txn);
-      // The SDK has confirmed that no room event was submitted. Only now
-      // can this transaction move to a room with the same participants.
-      final eligible =
-          allowFallback &&
-          fallbackOrigin == null &&
-          ['dm', 'group'].contains(group(id)?['kind']);
-      if (!eligible) {
-        throw StateError('Encryption is unavailable in this conversation.');
-      }
-      // The native route checks both rosters and access rules. A cached room
-      // summary can still lack fallback eligibility after a fresh sign-in.
-      final fallback = await _openUnencryptedRoute(wire);
-      guard();
-      _fallbackSendOrigins[txn] = wire;
-      _pendingSendWires[txn] = wire = fallback;
-      result = await send(wire, engine);
-      guard();
-      if (result['encryption_unavailable'] == true) {
-        throw StateError('This conversation’s send mode changed. Try again.');
-      }
+      throw StateError(
+        'Encryption is unavailable. Try sending again once this conversation is ready.',
+      );
     }
     _pendingSendWires.remove(txn);
-    _fallbackSendOrigins.remove(txn);
     return {
       ...result,
       'river_room_id': wire,
@@ -2776,11 +2731,9 @@ class RiverApi extends ChangeNotifier {
     final key = 'file:$wire:$name:$mime:${sha256.convert(bytes)}';
     final txn = _transactions.putIfAbsent(key, transactionId);
     final result = await _sendOnMatrix(
-      id,
       wire,
       txn,
       (route, engine) => engine.sendAttachment(route, name, mime, bytes, txn),
-      allowFallback: true,
     );
     if (account != accountKey) throw ApiException(409, 'session_changed');
     _transactions.remove(key);

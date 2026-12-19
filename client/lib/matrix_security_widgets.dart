@@ -27,8 +27,13 @@ List<MatrixJson> recentSessionDevices(
 /// Shows only device metadata. Recovery secrets and QR pixels live in this
 /// screen's memory and never travel through the River relay or analytics.
 class MatrixSecurityPanel extends StatefulWidget {
-  const MatrixSecurityPanel({super.key, required this.messaging});
+  const MatrixSecurityPanel({
+    super.key,
+    required this.messaging,
+    this.onboarding = false,
+  });
   final MatrixMessaging messaging;
+  final bool onboarding;
   @override
   State<MatrixSecurityPanel> createState() => _MatrixSecurityPanelState();
 }
@@ -201,8 +206,10 @@ class _MatrixSecurityPanelState extends State<MatrixSecurityPanel> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Verify another device with a Matrix QR code or matching numbers. Your private keys stay on your devices.',
+          Text(
+            widget.onboarding
+                ? 'Open Encryption and devices on a trusted device. Either device can show the QR code, or you can compare numbers.'
+                : 'Verify another device with a Matrix QR code or matching numbers. Your private keys stay on your devices.',
           ),
           const SizedBox(height: 12),
           if (!messaging.connected) ...[
@@ -230,7 +237,7 @@ class _MatrixSecurityPanelState extends State<MatrixSecurityPanel> {
             if (snapshot != null) ...[
               SelectableText('This device: ${snapshot!['device_id']}'),
               Text(
-                snapshot!['identity_verified'] == true
+                snapshot!['device_verified'] == true
                     ? 'Identity verified'
                     : 'Verify this device to restore your identity',
               ),
@@ -245,25 +252,28 @@ class _MatrixSecurityPanelState extends State<MatrixSecurityPanel> {
                 runSpacing: 8,
                 children: [
                   if (snapshot!['has_identity'] != true ||
-                      snapshot!['has_private_identity'] == true)
+                      (!widget.onboarding &&
+                          snapshot!['has_private_identity'] == true))
                     OutlinedButton(
                       onPressed: busy ? null : () => run(setup),
                       child: const Text('Set up encrypted recovery'),
                     ),
-                  OutlinedButton(
-                    onPressed: busy
-                        ? null
-                        : () => run((engine) async {
-                            final key = await secret(
-                              'Restore encrypted keys',
-                              'Recovery key',
-                            );
-                            if (key != null && key.trim().isNotEmpty) {
-                              await engine.recover(key.trim());
-                            }
-                          }),
-                    child: const Text('Use recovery key'),
-                  ),
+                  if (!widget.onboarding ||
+                      snapshot!['device_verified'] != true)
+                    OutlinedButton(
+                      onPressed: busy
+                          ? null
+                          : () => run((engine) async {
+                              final key = await secret(
+                                'Restore encrypted keys',
+                                'Recovery key',
+                              );
+                              if (key != null && key.trim().isNotEmpty) {
+                                await engine.recover(key.trim());
+                              }
+                            }),
+                      child: const Text('Use recovery key'),
+                    ),
                 ],
               ),
               if (recoveryKey != null)
@@ -286,20 +296,39 @@ class _MatrixSecurityPanelState extends State<MatrixSecurityPanel> {
                     ],
                   ),
                 ),
-              const SizedBox(height: 20),
-              const Divider(),
-              const SizedBox(height: 16),
-              Semantics(
-                header: true,
-                child: Text(
-                  'River sessions',
-                  style: Theme.of(context).textTheme.titleMedium,
+              if (widget.onboarding) ...[
+                if (snapshot!['device_verified'] == true && recoveryKey == null)
+                  FilledButton(
+                    onPressed: busy
+                        ? null
+                        : () => run(
+                            (_) => messaging.completeDeviceVerification(),
+                          ),
+                    child: const Text('Continue to River'),
+                  )
+                else if (snapshot!['device_verified'] != true)
+                  for (final device
+                      in (snapshot!['devices'] as List).cast<MatrixJson>())
+                    if (device['is_current'] != true &&
+                        (device['verified'] == true ||
+                            device['cross_signed'] == true))
+                      deviceRow(device),
+              ] else ...[
+                const SizedBox(height: 20),
+                const Divider(),
+                const SizedBox(height: 16),
+                Semantics(
+                  header: true,
+                  child: Text(
+                    'River sessions',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
                 ),
-              ),
-              if (snapshot!['device_activity_available'] == false)
-                const Text('Recent device activity is unavailable.')
-              else
-                ...sessionRows(snapshot!),
+                if (snapshot!['device_activity_available'] == false)
+                  const Text('Recent device activity is unavailable.')
+                else
+                  ...sessionRows(snapshot!),
+              ],
               for (final flow
                   in (snapshot!['requests'] as List).cast<MatrixJson>())
                 verification(flow),
@@ -329,36 +358,33 @@ class _MatrixSecurityPanelState extends State<MatrixSecurityPanel> {
     }
     return [
       const Text('Devices seen in the last hour'),
-      for (final device in sessions)
-        ListTile(
-          key: ValueKey(device['device_id']),
-          contentPadding: EdgeInsets.zero,
-          leading: Icon(
-            device['verified'] == true
-                ? Icons.verified_user_outlined
-                : Icons.devices,
-          ),
-          title: Text(
-            '${device['name'] ?? device['device_id']}${device['is_current'] == true ? ' (this device)' : ''}',
-          ),
-          subtitle: Text(
-            '${device['device_id']} · ${device['verified'] == true ? 'Verified' : 'Unverified'}',
-          ),
-          trailing: device['is_current'] == true
-              ? null
-              : OutlinedButton(
-                  onPressed: busy
-                      ? null
-                      : () => run((e) async {
-                          await e.requestVerification(
-                            device['device_id'] as String,
-                          );
-                        }),
-                  child: const Text('Verify'),
-                ),
-        ),
+      for (final device in sessions) deviceRow(device),
     ];
   }
+
+  Widget deviceRow(MatrixJson device) => ListTile(
+    key: ValueKey(device['device_id']),
+    contentPadding: EdgeInsets.zero,
+    leading: Icon(
+      device['verified'] == true ? Icons.verified_user_outlined : Icons.devices,
+    ),
+    title: Text(
+      '${device['name'] ?? device['device_id']}${device['is_current'] == true ? ' (this device)' : ''}',
+    ),
+    subtitle: Text(
+      '${device['device_id']} · ${device['verified'] == true ? 'Verified' : 'Unverified'}',
+    ),
+    trailing: device['is_current'] == true
+        ? null
+        : OutlinedButton(
+            onPressed: busy
+                ? null
+                : () => run((e) async {
+                    await e.requestVerification(device['device_id'] as String);
+                  }),
+            child: const Text('Verify'),
+          ),
+  );
 
   Widget verification(MatrixJson flow) {
     final id = flow['id'] as String;

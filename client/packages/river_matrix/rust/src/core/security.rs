@@ -124,6 +124,9 @@ impl MatrixCore {
             "user_id": self.own_user, "device_id": self.client.device_id(),
             "has_identity": identity.is_some(),
             "identity_verified": identity.is_some_and(|i| i.is_verified()),
+            "device_verified": devices.devices().any(|device| {
+                Some(device.device_id()) == self.client.device_id() && device.is_verified()
+            }),
             "has_private_identity": complete,
             "backup_enabled": backup_enabled,
             "recovery_state": format!("{:?}", encryption.recovery().state()),

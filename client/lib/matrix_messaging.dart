@@ -286,10 +286,18 @@ class MatrixMessaging extends ChangeNotifier {
     MatrixStorage? storage,
     Future<String> Function(String)? storeLocation,
     Future<void> Function(Uri)? launch,
+    Future<void> Function(Uri)? launchTemporaryApproval,
     this.syncEnabled = true,
   }) : factory = factory ?? RustMatrixTransport.open,
        storage = storage ?? const SecureMatrixStorage(),
        storeLocation = storeLocation ?? matrixStoreLocation,
+       launchTemporaryApproval =
+           launchTemporaryApproval ??
+           ((url) async {
+             if (!await launchUrl(url, webOnlyWindowName: '_blank')) {
+               throw StateError('Unable to open Matrix sign-in');
+             }
+           }),
        launch =
            launch ??
            ((url) async {
@@ -310,9 +318,16 @@ class MatrixMessaging extends ChangeNotifier {
   final MatrixStorage storage;
   final Future<String> Function(String) storeLocation;
   final Future<void> Function(Uri) launch;
+  final Future<void> Function(Uri) launchTemporaryApproval;
   final bool syncEnabled;
   MatrixTransport? _transport;
   MatrixJson? _profile, _configuration;
+  MatrixJson? _temporaryApproval;
+  bool _temporary = false;
+  bool get temporary => _temporary;
+  bool get awaitingTemporaryApproval => _temporaryApproval != null;
+  bool get needsDeviceVerification =>
+      connected && _configuration?['onboarding_pending'] == true;
   Object? _credentialOwner;
   final _unsavedSessions = <String, MatrixJson>{};
   List<MatrixJson> roomList = [];
@@ -423,6 +438,7 @@ class MatrixMessaging extends ChangeNotifier {
     bool synchronize = true,
     bool loadRooms = true,
     bool resumeLink = true,
+    bool resumeSaved = true,
   }) async {
     final account = '${profile['issuer']}|${profile['sub']}';
     if (accountKey == account && (connected || connecting)) return;
@@ -430,6 +446,7 @@ class MatrixMessaging extends ChangeNotifier {
     _profile = Map.of(profile);
     final generation = _generation;
     if (profile['user_id'] is! String || profile['issuer'] is! String) return;
+    if (!resumeSaved) return;
     connecting = true;
     var finishingLink = false;
     final sessionKey = _sessionKey;
@@ -506,9 +523,11 @@ class MatrixMessaging extends ChangeNotifier {
     }
   }
 
-  Future<void> connect() async {
+  Future<void> connect({bool temporary = false}) async {
     if (_profile == null || connected || connecting) return;
     final generation = _generation;
+    _temporary = temporary;
+    _temporaryApproval = null;
     connecting = true;
     error = null;
     notifyListeners();
@@ -520,29 +539,41 @@ class MatrixMessaging extends ChangeNotifier {
       final link = await request(
         '/api/matrix/link',
         method: 'POST',
-        body: {'challenge': challenge, 'platform': kIsWeb ? 'web' : 'native'},
+        body: {
+          'challenge': challenge,
+          'platform': kIsWeb ? (temporary ? 'web_temporary' : 'web') : 'native',
+        },
       );
       _guard(generation);
       if (link['homeserver'] != _profile!['issuer'] ||
           link['user_id'] != userId) {
         throw StateError('Matrix sign-in belongs to another account');
       }
-      final storeName = '$_namespace-${_randomSecret()}';
       final data = <String, dynamic>{
         ...link,
         'verifier': verifier,
-        'store': await storeLocation(storeName),
+        'store': temporary
+            ? ''
+            : await storeLocation('$_namespace-${_randomSecret()}'),
         'store_key': _randomSecret(),
       };
       _guard(generation);
-      final pendingKey = _pendingKey;
-      await _serializeStorage(() async {
+      if (temporary && kIsWeb) {
+        // The deliberate second tap opens the approval tab with a browser
+        // user gesture. Keep the verifier in this tab's memory.
+        _temporaryApproval = data;
+        return;
+      }
+      if (!temporary) {
+        final pendingKey = _pendingKey;
+        await _serializeStorage(() async {
+          _guard(generation);
+          await storage.write(pendingKey, jsonEncode(data));
+        });
         _guard(generation);
-        await storage.write(pendingKey, jsonEncode(data));
-      });
-      _guard(generation);
+      }
       await launch(Uri.parse(link['url'] as String));
-      if (!kIsWeb) await _finishLink(data, generation);
+      if (!kIsWeb) await _finishLink(data, generation, temporary: temporary);
     } catch (_) {
       if (generation == _generation) {
         error = 'Matrix sign-in failed. Please try again.';
@@ -555,7 +586,32 @@ class MatrixMessaging extends ChangeNotifier {
     }
   }
 
-  Future<void> _finishLink(MatrixJson data, int generation) async {
+  Future<void> openTemporaryApproval() async {
+    final data = _temporaryApproval;
+    if (data == null || connecting) return;
+    final generation = _generation;
+    connecting = true;
+    error = null;
+    notifyListeners();
+    try {
+      await launchTemporaryApproval(Uri.parse(data['url'] as String));
+      _guard(generation);
+      _temporaryApproval = null;
+      await _finishLink(data, generation, temporary: true);
+    } catch (_) {
+      if (generation == _generation) {
+        error = 'Could not open the approval tab. Try again.';
+        connecting = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> _finishLink(
+    MatrixJson data,
+    int generation, {
+    bool temporary = false,
+  }) async {
     connecting = true;
     notifyListeners();
     MatrixTransport? engine;
@@ -586,8 +642,9 @@ class MatrixMessaging extends ChangeNotifier {
           'user_id': result['user_id'],
           'store': data['store'],
           'store_key': data['store_key'],
+          'onboarding_pending': true,
         };
-        if (IOSPush.supported) {
+        if (!temporary && IOSPush.supported) {
           config['subject'] = _profile!['sub'];
           config.addAll(await IOSPush.prepareMatrix(config));
           _guard(generation);
@@ -596,28 +653,32 @@ class MatrixMessaging extends ChangeNotifier {
         _guard(generation);
         await engine.login(result['login_token'] as String);
         _guard(generation);
-        config['session'] = await engine.credentials();
-        _guard(generation);
-        final sessionKey = _sessionKey, pendingKey = _pendingKey;
-        final account = accountKey!;
-        // Persist the encrypted store credentials before exposing this device.
-        // Losing this write must not leave a seemingly connected, unrecoverable device.
-        await _serializeStorage(() async {
+        if (!temporary) {
+          config['session'] = await engine.credentials();
           _guard(generation);
-          await storage.write(sessionKey, jsonEncode(config));
-          _unsavedSessions.remove(account);
-        });
-        persisted = true;
+          final sessionKey = _sessionKey;
+          final account = accountKey!;
+          // Persist the credentials before exposing the resumable device.
+          await _serializeStorage(() async {
+            _guard(generation);
+            await storage.write(sessionKey, jsonEncode(config));
+            _unsavedSessions.remove(account);
+          });
+          persisted = true;
+        }
         _guard(generation);
         _configuration = config;
-        engine = _durable(engine, generation);
+        if (!temporary) engine = _durable(engine, generation);
         final snapshot = await engine.sync();
         _guard(generation);
-        await _serializeStorage(() async {
+        if (!temporary) {
+          final pendingKey = _pendingKey;
+          await _serializeStorage(() async {
+            _guard(generation);
+            await storage.delete(pendingKey);
+          });
           _guard(generation);
-          await storage.delete(pendingKey);
-        });
-        _guard(generation);
+        }
         _transport = engine;
         engine = null;
         _applyRooms(snapshot);
@@ -644,6 +705,29 @@ class MatrixMessaging extends ChangeNotifier {
         notifyListeners();
       }
     }
+  }
+
+  Future<void> completeDeviceVerification() async {
+    if (!needsDeviceVerification) return;
+    final generation = _generation, engine = transport;
+    final status = await engine.security();
+    _guard(generation);
+    if (status['device_verified'] != true) {
+      throw StateError('Finish verifying this device before continuing.');
+    }
+    await _serializeStorage(() async {
+      _guard(generation);
+      if (!connected || !identical(engine, transport)) {
+        throw StateError('Matrix device changed');
+      }
+      final config = {..._configuration!}..remove('onboarding_pending');
+      if (!_temporary) await storage.write(_sessionKey, jsonEncode(config));
+      _guard(generation);
+      _configuration = config;
+      deviceVerified = true;
+    });
+    notifyListeners();
+    changed();
   }
 
   MatrixTransport _durable(MatrixTransport engine, int generation) {
@@ -875,13 +959,16 @@ class MatrixMessaging extends ChangeNotifier {
 
   Future<void> disconnect({bool logout = false}) async {
     _syncRequest = null;
+    final temporary = _temporary;
     final sessionKey = _profile == null ? null : _sessionKey;
     final pendingKey = _profile == null ? null : _pendingKey;
-    if (logout) _unsavedSessions.remove(accountKey);
+    if (logout && !temporary) _unsavedSessions.remove(accountKey);
     _generation++;
     if (logout) _revokeBefore = _generation;
     final old = _transport;
     _transport = null;
+    _temporary = false;
+    _temporaryApproval = null;
     _configuration = null;
     _credentialOwner = null;
     _profile = null;
@@ -894,7 +981,7 @@ class MatrixMessaging extends ChangeNotifier {
     error = null;
     _connection.reset();
     try {
-      if (logout) {
+      if (logout && !temporary) {
         await _serializeStorage(() async {
           try {
             if (sessionKey != null) await storage.delete(sessionKey);
@@ -906,7 +993,7 @@ class MatrixMessaging extends ChangeNotifier {
     } finally {
       if (old != null) {
         try {
-          await old.close(logout);
+          await old.close(logout || temporary);
         } catch (_) {}
       }
       notifyListeners();
@@ -917,9 +1004,12 @@ class MatrixMessaging extends ChangeNotifier {
     if (_profile == null || connected) return;
     final pendingKey = _pendingKey;
     _generation++;
+    final temporary = _temporary;
+    _temporary = false;
+    _temporaryApproval = null;
     connecting = false;
     error = null;
-    await _serializeStorage(() => storage.delete(pendingKey));
+    if (!temporary) await _serializeStorage(() => storage.delete(pendingKey));
     notifyListeners();
   }
 

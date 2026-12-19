@@ -86,9 +86,11 @@ server name in signing keys, accounts or rooms.
 
 **Settings → Encryption and devices** lists River sessions seen in the last hour, sorted by device ID. Activity comes from the homeserver's authenticated device list. Devices without a last-seen time stay hidden. This filter leaves device registration, trust and pending verification requests unchanged.
 
-Device security supports showing a Matrix QR code, reading a QR image, camera capture where supported, SAS number comparison, cross-signing and encrypted key recovery. Confirming a QR scan is required before granting trust. The client's encrypted store holds Matrix sessions and private encryption keys. The Go server receives only the one-use SSO login token.
+New Matrix devices finish setup using a trusted device or an existing recovery key. Either device can display or scan the Matrix verification QR code. Both can also compare numbers without a camera. Confirming a QR scan is required before granting trust. Existing Matrix devices keep their saved sessions and can verify in Settings.
 
-If Matrix rejects encryption before sending a message, reply, or attachment in a private conversation, River retries through an invite-only unencrypted room for the same participants and labels the delivery. Homeservers can read unencrypted content. When delivery is uncertain, River retries the same transaction in its original room.
+Choose Temporary session before connecting Matrix on a shared device. The client keeps its Matrix credentials, private encryption keys and Matrix cache in memory. In a browser, finish sign-in in the approval tab and return to the original tab. Closing or reloading the original tab discards that session's local keys. Use End temporary session to request Matrix device logout and sign out of River. An abrupt close or network failure can leave the device listed on the homeserver, where it can be removed separately.
+
+If Matrix rejects encryption before sending a message, reply, or attachment, River leaves the draft available in the original conversation. Explicit unencrypted conversations remain labeled. Homeservers can read unencrypted content. When delivery is uncertain, River retries the same transaction in its original room.
 
 The adapter has native plugin builds for Android, iOS, macOS, Windows and Linux and a WebAssembly/IndexedDB implementation for Flutter web. River currently distributes web and Android applications; platform CI links the adapter on the other Flutter targets. See [the adapter](client/packages/river_matrix/README.md) for pinned dependencies and build/test instructions. Standard encrypted file uploads are limited to 32 MiB by River.
 

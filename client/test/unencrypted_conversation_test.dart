@@ -212,7 +212,7 @@ void main() {
   );
 
   test(
-    'verification rejection falls back with stale eligibility and retries in place',
+    'verification rejection retries securely on the original route',
     () async {
       final engine = FallbackTransport()..encryptionBlocked = true;
       final secure = dm('direct', secureRoom, encrypted: true)
@@ -220,19 +220,18 @@ void main() {
       final api = await openConversation(engine, roomSnapshot: [secure]);
       expect(api.canSendUnencrypted('direct'), isFalse);
       final body = {'body': 'Keep this message', 'msgtype': 'm.text'};
-      engine.loseSendResponse = true;
       await expectLater(
         api.send('direct', 'm.room.message', body, 'retry'),
         throwsStateError,
       );
       engine.encryptionBlocked = false;
       final result = await api.send('direct', 'm.room.message', body, 'retry');
-      expect(result['river_encrypted'], isFalse);
-      expect(engine.routes, [
-        (secureRoom, 'retry'),
-        (plainRoom, 'retry'),
-        (plainRoom, 'retry'),
-      ]);
+      expect(result['river_encrypted'], isTrue);
+      expect(engine.routes, [(secureRoom, 'retry'), (secureRoom, 'retry')]);
+      expect(
+        engine.actions.where((a) => a['action'] == 'unencrypted_fallback'),
+        isEmpty,
+      );
       expect(engine.sentEvents, hasLength(1));
 
       final next = await api.send('direct', 'm.room.message', body, 'next');
@@ -293,41 +292,52 @@ void main() {
   );
 
   test(
-    'attachments and replies fall back within the same conversation',
+    'attachments and threaded replies never switch to an unencrypted room',
     () async {
       final engine = FallbackTransport()..encryptionBlocked = true;
       final api = await openConversation(engine);
-      expect(
-        await api.sendMatrixFile(
+      await expectLater(
+        api.sendMatrixFile(
           'direct',
           'proof.txt',
           'text/plain',
           Uint8List.fromList([1]),
         ),
-        isFalse,
+        throwsStateError,
       );
       final root = api.events.firstWhere((e) => e['room_id'] == secureRoom);
       final rootId = root['event_id'] as String;
+      final body = {
+        'body': 'A reply',
+        'msgtype': 'm.text',
+        'm.relates_to': {'rel_type': 'm.thread', 'event_id': rootId},
+      };
+      await expectLater(
+        api.send(
+          'direct',
+          'm.room.message',
+          body,
+          'reply',
+          eventRoom: secureRoom,
+        ),
+        throwsStateError,
+      );
+      expect(engine.sentEvents, isEmpty);
+      expect(
+        engine.actions.where((a) => a['action'] == 'unencrypted_fallback'),
+        isEmpty,
+      );
+      engine.encryptionBlocked = false;
       final result = await api.send(
         'direct',
         'm.room.message',
-        {
-          'body': 'A reply',
-          'msgtype': 'm.text',
-          'm.relates_to': {'rel_type': 'm.thread', 'event_id': rootId},
-        },
+        body,
         'reply',
         eventRoom: secureRoom,
       );
-      expect(result['river_room_id'], plainRoom);
+      expect(result['river_room_id'], secureRoom);
       final reply = engine.sentEvents['reply']!;
-      expect(reply['content']['m.relates_to'], isNull);
-      expect(
-        reply['content']['cool.gravitas.river.thread.v1']['room_id'],
-        secureRoom,
-      );
-      final thread = await api.thread('direct', rootId, eventRoom: secureRoom);
-      expect((thread['events'] as List).single['event_id'], reply['event_id']);
+      expect(reply['content']['m.relates_to']['event_id'], rootId);
     },
   );
 
@@ -375,7 +385,7 @@ void main() {
     },
   );
 
-  testWidgets('Send automatically falls back and announces delivery', (
+  testWidgets('Encryption failure leaves the draft in the composer', (
     tester,
   ) async {
     final engine = FallbackTransport()..encryptionBlocked = true;
@@ -403,17 +413,13 @@ void main() {
     composer.controller.text = 'Send this now';
     await tester.tap(find.byKey(const ValueKey('message-send')));
     await tester.pumpAndSettle();
-    expect(composer.controller.text, isEmpty);
-    final sent = engine.sentEvents.values.single;
-    expect(sent['room_id'], plainRoom);
-    expect(encryptionLabelFor(sent['event_id'] as String), findsOneWidget);
-    expect(api.selected, 'direct');
+    expect(composer.controller.text, 'Send this now');
+    expect(engine.sentEvents, isEmpty);
     expect(
-      tester
-          .widget<IconButton>(find.byKey(const ValueKey('message-send')))
-          .tooltip,
-      'Sent unencrypted',
+      engine.actions.where((a) => a['action'] == 'unencrypted_fallback'),
+      isEmpty,
     );
+    expect(api.selected, 'direct');
     await tester.pumpWidget(const SizedBox());
   });
 

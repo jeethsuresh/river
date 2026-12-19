@@ -116,6 +116,26 @@ func TestMatrixLinkWebCallbackAndExpiry(t *testing.T) {
 	}
 }
 
+func TestTemporaryMatrixApprovalReturnsToOriginalTab(t *testing.T) {
+	s, token, id, proof, _ := matrixFixture(t, "web_temporary")
+	request(s, "GET", "/matrix/link?id="+id, "", "")
+	w := request(s, "GET", "/matrix/callback?id="+id+"&loginToken=private-token", "", "")
+	if w.Code != 303 || w.Header().Get("Location") != "/matrix/return-to-tab" || strings.Contains(w.Body.String(), "private-token") {
+		t.Fatal("temporary Matrix approval did not redirect to a credential-free return page")
+	}
+	w = request(s, "GET", "/matrix/return-to-tab", "", "")
+	if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Body.String(), "original River tab") {
+		t.Fatal("temporary Matrix approval did not explain how to return")
+	}
+	for _, verifier := range []string{strings.Repeat("b", 43), proof} {
+		w := request(s, "POST", "/api/matrix/poll", `{"id":"`+id+`","verifier":"`+verifier+`"}`, token)
+		if verifier == proof && (w.Code != 200 || !strings.Contains(w.Body.String(), "private-token")) ||
+			verifier != proof && (w.Code != 403 || strings.Contains(w.Body.String(), "private-token")) {
+			t.Fatal("temporary login token was not bound to the original tab's verifier")
+		}
+	}
+}
+
 func TestMatrixLinkInputAndResourceBounds(t *testing.T) {
 	s, token, _, _, _ := matrixFixture(t, "web")
 	for _, body := range []string{`{}`, `{"challenge":"bad","platform":"web"}`, `{"challenge":"` + challenge(strings.Repeat("a", 43)) + `","platform":"other"}`} {

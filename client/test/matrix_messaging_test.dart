@@ -128,11 +128,16 @@ MatrixMessaging matrixHarness(
   MemoryMatrixStorage storage,
   FakeMatrixTransport engine, {
   List<MatrixJson>? requests,
+  List<MatrixJson>? configurations,
 }) => MatrixMessaging(
   storage: storage,
-  factory: (_) async => engine,
+  factory: (config) async {
+    configurations?.add(Map.of(config));
+    return engine;
+  },
   syncEnabled: false,
   launch: (_) async {},
+  launchTemporaryApproval: (_) async {},
   storeLocation: (name) async => name,
   changed: () {},
   request: (path, {method = 'GET', body}) async {
@@ -152,6 +157,11 @@ MatrixMessaging matrixHarness(
           };
   },
 );
+
+class VerifiedMatrixTransport extends FakeMatrixTransport {
+  @override
+  Future<MatrixJson> security() async => {'device_verified': true};
+}
 
 void main() {
   test(
