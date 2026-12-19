@@ -1147,6 +1147,20 @@ async fn encrypted_notification_previews(first: &MatrixCore) -> Result<()> {
 #[tokio::test]
 #[ignore = "requires the isolated Gravitas/Synapse fixture; run integration/matrix/run.sh"]
 async fn qr_verification_recovers_historical_encrypted_messages() -> Result<()> {
+    // Keep the large Matrix SDK futures from accumulating in this test's
+    // async state as we finish onboarding and move on to the room checks.
+    let (first, second, third) = Box::pin(verify_recover_and_federate()).await?;
+    Box::pin(direct_room_permissions(&first)).await?;
+    Box::pin(automatic_room_replacements(&first)).await?;
+    Box::pin(restored_member_cache(&first)).await?;
+    Box::pin(encrypted_notification_previews(&first)).await?;
+    first.close(true).await?;
+    second.close(true).await?;
+    third.close(true).await?;
+    Ok(())
+}
+
+async fn verify_recover_and_federate() -> Result<(MatrixCore, MatrixCore, MatrixCore)> {
     let prefix = uuid::Uuid::new_v4().simple().to_string();
     let homeserver = "https://native.test:8448".to_owned();
     let store = std::env::temp_dir().join(format!("river-upgrade-{prefix}"));
@@ -1396,18 +1410,11 @@ async fn qr_verification_recovers_historical_encrypted_messages() -> Result<()> 
         recovered,
         "Recovery-key device did not decrypt historical messages"
     );
-    temporary_device_receives_federated_message(&first, &prefix).await?;
-    Box::pin(direct_room_permissions(&first)).await?;
-    automatic_room_replacements(&first).await?;
-    restored_member_cache(&first).await?;
-    encrypted_notification_previews(&first).await?;
-    first.close(true).await?;
-    second.close(true).await?;
-    third.close(true).await?;
+    Box::pin(temporary_device_receives_federated_message(&first, &prefix)).await?;
     println!(
         "RIVER MATRIX QR, cross-signing, backup recovery, historical decryption and encrypted attachment PASS"
     );
-    Ok(())
+    Ok((first, second, third))
 }
 
 async fn temporary_device_receives_federated_message(
