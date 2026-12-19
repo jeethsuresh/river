@@ -1452,7 +1452,16 @@ async fn temporary_device_receives_federated_message(
         .await?;
     step(&[&temporary]).await?;
     let status: Value = serde_json::from_str(&temporary.security().await?)?;
-    assert_eq!(status["device_verified"], false);
+    assert!(
+        status["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|request| {
+                request["id"] == flow && request["scanned"] == true && request["done"] == false
+            }),
+        "The displaying device must still explicitly confirm the matching QR scan"
+    );
     temporary
         .verification_action(flow, "confirm_qr".into())
         .await?;
@@ -1460,7 +1469,13 @@ async fn temporary_device_receives_federated_message(
     for _ in 0..12 {
         step(&[trusted, &temporary]).await?;
         let status: Value = serde_json::from_str(&temporary.security().await?)?;
-        if status["device_verified"] == true {
+        if status["device_verified"] == true
+            && status["requests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|request| request["done"] == true)
+        {
             verified = true;
             break;
         }

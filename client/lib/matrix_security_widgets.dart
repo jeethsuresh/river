@@ -297,7 +297,8 @@ class _MatrixSecurityPanelState extends State<MatrixSecurityPanel> {
                   ),
                 ),
               if (widget.onboarding) ...[
-                if (snapshot!['device_verified'] == true && recoveryKey == null)
+                if (matrixDeviceVerificationComplete(snapshot!) &&
+                    recoveryKey == null)
                   FilledButton(
                     onPressed: busy
                         ? null

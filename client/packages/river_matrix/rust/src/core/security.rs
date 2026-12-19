@@ -125,7 +125,9 @@ impl MatrixCore {
             "has_identity": identity.is_some(),
             "identity_verified": identity.is_some_and(|i| i.is_verified()),
             "device_verified": devices.devices().any(|device| {
-                Some(device.device_id()) == self.client.device_id() && device.is_verified()
+                Some(device.device_id()) == self.client.device_id()
+                    && device.is_verified()
+                    && device.is_cross_signed_by_owner()
             }),
             "has_private_identity": complete,
             "backup_enabled": backup_enabled,

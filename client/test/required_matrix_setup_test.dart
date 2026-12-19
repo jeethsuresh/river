@@ -30,6 +30,7 @@ class SetupTransport extends FakeMatrixTransport {
           'id': 'verification',
           'device_id': 'PHONE',
           'ready': true,
+          'done': verification.contains('confirm_sas'),
           'started_here': true,
           if (verification.contains('sas')) ...{
             'method': 'sas',
@@ -261,6 +262,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('1234   2345   3456'), findsOneWidget);
     expect(find.byType(RiverShell), findsNothing);
+    f.engine.verified = true;
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(find.text('Continue to River'), findsNothing);
     await tester.ensureVisible(find.text('All numbers match'));
     await tester.tap(find.text('All numbers match'));
     await tester.pumpAndSettle();

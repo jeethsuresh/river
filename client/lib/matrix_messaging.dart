@@ -17,6 +17,15 @@ typedef MatrixJson = Map<String, dynamic>;
 typedef MatrixRequest =
     Future<MatrixJson> Function(String path, {String method, MatrixJson? body});
 
+bool matrixDeviceVerificationComplete(MatrixJson status) =>
+    status['device_verified'] == true &&
+    !(status['requests'] as List? ?? const []).cast<MatrixJson>().any(
+      (flow) =>
+          flow['done'] != true &&
+          flow['cancelled'] != true &&
+          (flow['ready'] == true || flow['method'] != null),
+    );
+
 String _randomSecret() => base64UrlEncode(
   List.generate(32, (_) => Random.secure().nextInt(256)),
 ).replaceAll('=', '');
@@ -712,7 +721,7 @@ class MatrixMessaging extends ChangeNotifier {
     final generation = _generation, engine = transport;
     final status = await engine.security();
     _guard(generation);
-    if (status['device_verified'] != true) {
+    if (!matrixDeviceVerificationComplete(status)) {
       throw StateError('Finish verifying this device before continuing.');
     }
     await _serializeStorage(() async {
