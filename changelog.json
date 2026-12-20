@@ -1,12 +1,8 @@
 {
   "schemaVersion": 1,
-  "version": "0.17.0",
-  "versionCode": 53,
+  "version": "0.17.1",
+  "versionCode": 54,
   "changes": [
-    "Name this device during setup and rename recent sessions in Encryption and devices.",
-    "Sign in with a QR code from a verified River device. Approve the sign-in and trust the device to sync available encrypted history.",
-    "Verify a session directly from grouped encrypted messages, or choose unencrypted sending for new messages in supported private conversations.",
-    "See each device’s last observed send mode in Members. Older messages may lack device details.",
-    "Cancel queued message alerts when you sign out or turn off notifications."
+    "See the app version and release date in Settings."
   ]
 }

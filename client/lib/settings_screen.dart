@@ -4,6 +4,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'api.dart';
 import 'matrix_security_widgets.dart';
 import 'profile_avatar.dart';
+import 'release_details.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
@@ -189,6 +190,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
             title: 'Encryption and devices',
             child: MatrixSecurityPanel(messaging: app.matrix),
           ),
+        const _Section(
+          title: 'Version',
+          child: Card(
+            child: Padding(padding: EdgeInsets.all(16), child: ReleaseDetails()),
+          ),
+        ),
         OutlinedButton.icon(
           onPressed: widget.onSignOut,
           icon: const Icon(Icons.logout),

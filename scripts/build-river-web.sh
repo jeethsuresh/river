@@ -9,5 +9,7 @@ for argument in "$@"; do
   case "$argument" in --output=*) output=${argument#--output=} ;; esac
   previous=$argument
 done
-flutter build web "$@"
+flutter build web \
+  --dart-define=APP_VERSION="$(awk -F'[ +]' '/^version:/ {print $2}' pubspec.yaml)" \
+  --dart-define=RELEASE_DATE="$(date -u +%F)" "$@"
 dart tool/cache_web_shell.dart "$output"
