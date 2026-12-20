@@ -26,6 +26,7 @@ import 'river_design.dart';
 import 'profile_avatar.dart';
 import 'destination_widgets.dart';
 import 'matrix_setup.dart';
+import 'device_link_widgets.dart';
 import 'matrix_timeline.dart';
 import 'call_widgets.dart';
 import 'rich_composer.dart';
@@ -246,7 +247,9 @@ class _RiverAppState extends State<RiverApp> with WidgetsBindingObserver {
             FlutterQuillLocalizations.localizationsDelegates,
         debugShowCheckedModeBanner: false,
         theme: riverTheme(),
-        home: app.loading
+        home: app.signingInWithCode != null || app.linkError != null
+            ? QrSignInProgress(app: app)
+            : app.loading
             ? const Scaffold(body: Center(child: CircularProgressIndicator()))
             : app.requiresMatrixSetup
             ? MatrixSetup(app: app)
@@ -915,6 +918,13 @@ class _RiverShellState extends State<RiverShell> {
                 onSubmit: (username) => app.login(username: username),
                 onRegister: () => app.login(register: true),
               ),
+              if (app.matrixEnabled && app.pairingLabel == null)
+                OutlinedButton.icon(
+                  onPressed: () =>
+                      showDeviceCode(context, app.matrix, signIn: app),
+                  icon: const Icon(Icons.qr_code),
+                  label: const Text('Sign in with a QR code'),
+                ),
               if (app.pairingLabel != null)
                 Padding(
                   padding: const EdgeInsets.only(top: 20),
@@ -1339,6 +1349,7 @@ class _RiverShellState extends State<RiverShell> {
     navigate: (destination) => open(null, destination: destination),
   );
   Future<void> members(Json g) async {
+    final devices = app.memberDevices;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -1360,6 +1371,13 @@ class _RiverShellState extends State<RiverShell> {
                   padding: EdgeInsets.symmetric(vertical: 12),
                   child: Text('Channel members are managed by the space.'),
                 ),
+              if (app.matrixConnected)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 12),
+                  child: Text(
+                    'Devices show the last send in loaded messages. Device names are provided by participants.',
+                  ),
+                ),
               for (final m in (g['members'] as List).cast<Json>())
                 ListTile(
                   leading: RiverProfileAvatar(
@@ -1368,6 +1386,14 @@ class _RiverShellState extends State<RiverShell> {
                     avatarUrl: m['avatar_url'] as String?,
                   ),
                   title: Text(m['username'] as String),
+                  subtitle: app.matrixConnected
+                      ? Text(
+                          devices[m['user_id'] ??
+                                      app.userId(m['username'] as String)]
+                                  ?.join('\n') ??
+                              'No device information yet',
+                        )
+                      : null,
                   trailing:
                       g['owner'] == true &&
                           g['kind'] != 'channel' &&
@@ -1440,19 +1466,21 @@ class _RiverShellState extends State<RiverShell> {
         g['kind'] == 'space' && viewFilter == 'Chat' && !spaceChat;
     final voiceRoom = !matrixOnly && g['channel_kind'] == 'drop_in';
     final needsMessaging = app.matrixEnabled && !app.matrixConnected;
-    final items = app.events.where((e) {
-      if (viewFilter == 'Chat') {
-        final relation = (e['content'] as Json)['m.relates_to'] as Json?;
-        return (e['type'] == 'm.room.encrypted' ||
-                e['type'] == 'm.room.message' ||
-                e['type'] == 'm.sticker' ||
-                e['type'] == 'cool.gravitas.river.invitation.v1') &&
-            relation?['rel_type'] != 'm.thread' &&
-            crossRoomThread(e) == null;
-      }
-      return e['type'] ==
-          'cool.gravitas.river.${viewFilter == 'Posts' ? 'post' : 'discussion'}.v1';
-    }).toList();
+    final items = bundleMissingKeys(
+      app.events.where((e) {
+        if (viewFilter == 'Chat') {
+          final relation = (e['content'] as Json)['m.relates_to'] as Json?;
+          return (e['type'] == 'm.room.encrypted' ||
+                  e['type'] == 'm.room.message' ||
+                  e['type'] == 'm.sticker' ||
+                  e['type'] == 'cool.gravitas.river.invitation.v1') &&
+              relation?['rel_type'] != 'm.thread' &&
+              crossRoomThread(e) == null;
+        }
+        return e['type'] ==
+            'cool.gravitas.river.${viewFilter == 'Posts' ? 'post' : 'discussion'}.v1';
+      }),
+    );
     final listKey = '${app.accountKey}:${g['id']}:$viewFilter:$spaceChat';
     final last = items.lastOrNull?['event_id'] as String?;
     final now = DateTime.now();
@@ -1976,10 +2004,11 @@ class _RiverShellState extends State<RiverShell> {
                                   sendStatusRoom == composerRoom &&
                                       sendStatus != null
                                   ? sendStatus!
-                                  : app.isUnencryptedChat(
-                                      g['id'] as String,
-                                      app.composerWire(g['id'] as String),
-                                    )
+                                  : app.sendingUnencrypted(g['id'] as String) ||
+                                        app.isUnencryptedChat(
+                                          g['id'] as String,
+                                          app.composerWire(g['id'] as String),
+                                        )
                                   ? 'Send unencrypted'
                                   : 'Send',
                               onPressed: sending || needsMessaging
@@ -2035,6 +2064,11 @@ class _RiverShellState extends State<RiverShell> {
               app: app,
               room: g['id'] as String,
               event: e,
+              unencrypted:
+                  app.canSendUnencrypted(g['id'] as String) &&
+                      !app.sendingUnencrypted(g['id'] as String)
+                  ? () => changeSendMode(g['id'] as String)
+                  : null,
               reply: () async {
                 final relation =
                     (e['content'] as Json)['m.relates_to'] as Json?;
@@ -2063,7 +2097,9 @@ class _RiverShellState extends State<RiverShell> {
     final fallback = app.sendingUnencrypted(id);
     final unencrypted = app.isUnencryptedChat(id, app.composerWire(id));
     final offerFallback =
-        app.canSendUnencrypted(id) && app.matrix.deviceVerified == false;
+        app.canSendUnencrypted(id) &&
+        app.matrix.deviceVerified == false &&
+        !app.events.any(needsRoomKey);
     if (!fallback && !unencrypted && !offerFallback) {
       return const SizedBox.shrink();
     }
@@ -2184,6 +2220,8 @@ class _RiverShellState extends State<RiverShell> {
     var confirmed = false;
     try {
       final id = g['id'] as String;
+      if (retryWire == null) await app.prepareSendMode(id);
+      if (!current()) return;
       final wire = app.messageWire(id);
       if (retryWire != null && retryWire != wire) {
         throw StateError(

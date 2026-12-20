@@ -48,7 +48,7 @@ func (c *Client) SetSession(w http.ResponseWriter, auth Authorization) error {
 	return c.SetAppSession(w, SessionCookie, auth, "", time.Now().Add(SessionLifetime))
 }
 func (c *Client) SetAppSession(w http.ResponseWriter, name string, auth Authorization, localToken string, expires time.Time) error {
-	value, expires, err := c.encodeAppSession(auth, localToken, expires)
+	value, expires, err := c.EncodeAppSession(auth, localToken, expires)
 	if err != nil {
 		return err
 	}
@@ -57,7 +57,7 @@ func (c *Client) SetAppSession(w http.ResponseWriter, name string, auth Authoriz
 	return nil
 }
 
-func (c *Client) encodeAppSession(auth Authorization, localToken string, expires time.Time) (string, time.Time, error) {
+func (c *Client) EncodeAppSession(auth Authorization, localToken string, expires time.Time) (string, time.Time, error) {
 	if !c.acceptsIssuer(auth.Issuer) || auth.Subject == "" || !validBinding(auth) {
 		return "", expires, ErrLoginRequired
 	}

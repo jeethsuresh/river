@@ -37,6 +37,7 @@ type server struct {
 	mu                sync.Mutex
 	pairs             map[string]*pairing
 	matrixLinks       map[string]*matrixLink
+	deviceLinks       map[string]*deviceLink
 	notificationStore string
 	newtond           *newtonSender
 }
@@ -173,6 +174,10 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if a.RefreshToken != "" {
 			expires = time.Unix(a.CheckExpires, 0)
 		}
+		if strings.HasPrefix(next, qrReturn) {
+			s.qrGrant(w, r, next, a, expires)
+			return
+		}
 		if err = s.auth.SetAppSession(w, gravitas.SessionCookie, a, a.AccessToken, expires); err != nil {
 			fail(w, 503, "Cannot establish session")
 			return
@@ -187,6 +192,9 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.auth.ClearSession(w)
 		respond(w, 200, map[string]bool{"ok": true})
+		return
+	case "/api/native/qr":
+		s.deviceLinkStep(w, r, nil)
 		return
 	case "/api/native/new":
 		s.nativeNew(w, r)
@@ -249,6 +257,9 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/notifications/ios":
 			s.iosNotifications(w, r, session)
+			return
+		case "/api/qr":
+			s.deviceLinkStep(w, r, &session)
 			return
 		case "/api/matrix/link":
 			s.matrixNew(w, r, session)

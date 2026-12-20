@@ -7,6 +7,7 @@ import 'performance.dart';
 import 'native_broker.dart';
 import 'connection_health.dart';
 import 'matrix_messaging.dart';
+import 'device_link.dart';
 import 'matrix_conversations.dart';
 import 'matrix_timeline.dart';
 import 'secure_storage.dart';
@@ -87,6 +88,7 @@ class RiverApi extends ChangeNotifier {
   MatrixMessaging? _matrix;
   MatrixMessaging get matrix => _matrix ??= (MatrixMessaging(
     request: request,
+    origin: uri('/').origin,
     factory: _matrixFactory,
     storage: _matrixStorage,
     storeLocation: _matrixStoreLocation,
@@ -484,14 +486,72 @@ class RiverApi extends ChangeNotifier {
       (!matrixConnected || matrix.needsDeviceVerification);
   bool get finishingNativeSignIn => !kIsWeb && user == null && token != null;
 
-  Future<void> connectMessaging({bool temporary = false}) async {
+  DeviceLink? signingInWithCode;
+  String? linkError;
+  void dismissLinkError() {
+    linkError = null;
+    notifyListeners();
+  }
+
+  Map<String, List<String>> get memberDevices => sendingDevices(events);
+
+  Future<void> finishQrSignIn(DeviceLink link, Json hello) async {
+    if (_signingIn || user != null || _disposed) return;
+    _signingIn = true;
+    signingInWithCode = link;
+    linkError = null;
+    notifyListeners();
+    final generation = _generation;
+    try {
+      final grant = await link.redeem(hello);
+      if (generation != _generation || _disposed || user != null) return;
+      if (!kIsWeb) {
+        await _sessionStorage(() async {
+          if (generation != _generation || _disposed) return;
+          await storage.write(
+            key: 'river_session',
+            value: grant['session'] as String,
+          );
+          if (generation != _generation || _disposed) return;
+          token = grant['session'] as String;
+          await storage.delete(key: 'river_native_pending');
+        });
+      }
+      if (generation != _generation || _disposed) return;
+      await boot();
+      if (generation != _generation ||
+          _disposed ||
+          user?['user_id'] != hello['user'] ||
+          user?['issuer'] != hello['issuer']) {
+        throw StateError('Account changed');
+      }
+      await matrix.connectWithGrant(grant);
+      await link.receive(hello);
+    } catch (_) {
+      await link.close();
+      if (!_disposed && generation == _generation) {
+        linkError = user == null
+            ? 'QR sign-in did not finish. Please try again.'
+            : 'Signed in. Device verification did not finish. Try linking again or use your recovery key.';
+      }
+    } finally {
+      _signingIn = false;
+      signingInWithCode = null;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  Future<void> connectMessaging({
+    bool temporary = false,
+    String? deviceName,
+  }) async {
     final profile = user;
     if (profile == null || !matrixEnabled) return;
     final account = accountKey;
     final generation = _generation;
     await matrix.bind(profile, resumeSaved: !temporary);
     if (account != accountKey || generation != _generation || _disposed) return;
-    await matrix.connect(temporary: temporary);
+    await matrix.connect(temporary: temporary, deviceName: deviceName);
     if (account == accountKey && generation == _generation && matrixConnected) {
       await refresh();
     }
@@ -623,7 +683,21 @@ class RiverApi extends ChangeNotifier {
         );
   }
 
-  bool sendingUnencrypted(String id) => _unencryptedRoutes.containsKey(id);
+  final _encryptedOverrides = <String>{};
+
+  bool sendingUnencrypted(String id) =>
+      _unencryptedRoutes.containsKey(id) ||
+      (canSendUnencrypted(id) &&
+          matrix.verificationDeferred &&
+          !_encryptedOverrides.contains(id));
+
+  // Opening a conversation (including via Forward) must never create a room
+  // or invite someone. Resolve a deferred choice only on an explicit send.
+  Future<void> prepareSendMode(String id) async {
+    if (sendingUnencrypted(id) && !_unencryptedRoutes.containsKey(id)) {
+      await chooseUnencrypted(id);
+    }
+  }
 
   String? composerWire(String id) =>
       _unencryptedRoutes[id] ?? _secureWire(id) ?? matrixRoom(id);
@@ -661,6 +735,7 @@ class RiverApi extends ChangeNotifier {
       );
     }
     final wire = await _openUnencryptedRoute(secure);
+    _encryptedOverrides.remove(id);
     _unencryptedRoutes[id] = wire;
     notifyListeners();
     await _saveOverview();
@@ -682,6 +757,7 @@ class RiverApi extends ChangeNotifier {
   }
 
   void chooseEncrypted(String id) {
+    _encryptedOverrides.add(id);
     _unencryptedRoutes.remove(id);
     notifyListeners();
   }
@@ -854,6 +930,7 @@ class RiverApi extends ChangeNotifier {
     _matrixEvents = [];
     _historyCursors.clear();
     _unencryptedRoutes.clear();
+    _encryptedOverrides.clear();
     _pendingSendWires.clear();
     _conversationSetup.clear();
     _pendingEchoes.clear();
@@ -1094,7 +1171,7 @@ class RiverApi extends ChangeNotifier {
       loading = true;
       notifyListeners();
     }
-    await _restoreLocal();
+    if (signingInWithCode == null) await _restoreLocal();
     if (!kIsWeb) {
       token = await storage.read(key: 'river_session');
       final pending = await storage.read(key: 'river_native_pending');
@@ -1119,13 +1196,18 @@ class RiverApi extends ChangeNotifier {
       await loadMessagingPreferences();
       await _rememberIdentity();
       if (matrixEnabled) {
-        unawaited(
-          matrix.bind(next).then((_) {
-            if (accountKey == "${next['issuer']}|${next['sub']}") {
-              matrix.active = active;
-            }
-          }),
-        );
+        final binding = matrix
+            .bind(next, resumeLink: signingInWithCode == null)
+            .then((_) {
+              if (accountKey == "${next['issuer']}|${next['sub']}") {
+                matrix.active = active;
+              }
+            });
+        if (signingInWithCode != null) {
+          await binding;
+        } else {
+          unawaited(binding);
+        }
       }
       await _initializeMediaCache();
       await refresh();
@@ -1337,6 +1419,56 @@ class RiverApi extends ChangeNotifier {
     }
   }
 
+  int _retryOffset = 0;
+  bool _retryingKeys = false;
+
+  Future<void> _retryOlderKeys(
+    String id,
+    int revision,
+    Set<Object?> latest,
+  ) async {
+    if (_retryingKeys || !matrixConnected || matrix.deviceVerified != true) {
+      return;
+    }
+    final locked = events
+        .where((e) => needsRoomKey(e) && !latest.contains(e['event_id']))
+        .toList();
+    if (locked.isEmpty) return;
+    final batch = locked.skip(_retryOffset % locked.length).take(50).toList();
+    _retryOffset = (_retryOffset + batch.length) % locked.length;
+    final engine = matrix.transport;
+    _retryingKeys = true;
+    try {
+      final page = await engine.action({
+        'action': 'retry_decryption',
+        'events': batch,
+      });
+      if (selected != id ||
+          revision != _selectionRevision ||
+          !matrixConnected ||
+          engine != matrix.transport) {
+        return;
+      }
+      final restored = (page['events'] as List?)?.cast<Json>() ?? [];
+      final missing = events
+          .where(needsRoomKey)
+          .map((e) => e['event_id'])
+          .toSet();
+      final updates = restored
+          .where((e) => missing.contains(e['event_id']))
+          .toList();
+      if (updates.isNotEmpty) {
+        _mergeEvents(updates);
+        notifyListeners();
+        await _saveHistory(id);
+      }
+    } catch (_) {
+      // Leave the original ciphertext in place for the next sync.
+    } finally {
+      _retryingKeys = false;
+    }
+  }
+
   Future<void> _loadSelected({bool roster = false}) async {
     final account = accountKey;
     final selectedId = selected;
@@ -1372,6 +1504,16 @@ class RiverApi extends ChangeNotifier {
           _setHistoryCursor();
           notifyListeners();
           await _saveHistory(selectedId);
+          if (selectedId == selected &&
+              selectionRevision == _selectionRevision) {
+            unawaited(
+              _retryOlderKeys(
+                selectedId,
+                selectionRevision,
+                latest.map((e) => e['event_id']).toSet(),
+              ),
+            );
+          }
           if (roster) {
             unawaited(
               _loadRoster(selectedId, wire, account, selectionRevision),
@@ -2543,6 +2685,16 @@ class RiverApi extends ChangeNotifier {
         'Peer attachments are no longer supported. Attach the file again with Matrix.',
       );
     }
+    if (!delegatedContent &&
+        eventRoom == null &&
+        sendingUnencrypted(id) &&
+        !_unencryptedRoutes.containsKey(id)) {
+      if (expectedWire != null || _pendingSendWires.containsKey(txn)) {
+        throw StateError('Check the send mode before retrying this message.');
+      }
+      await prepareSendMode(id);
+      wire = messageWire(id);
+    }
     final result = !delegatedContent && matrixConnected && wire != null
         ? await _sendOnMatrix(
             wire,
@@ -2677,6 +2829,7 @@ class RiverApi extends ChangeNotifier {
     required bool Function() current,
   }) async {
     final account = accountKey;
+    if (eventRoom == null) await prepareSendMode(room);
     final wire = eventRoom == null
         ? messageWire(room)
         : _eventWire(room, eventRoom);
@@ -2728,10 +2881,17 @@ class RiverApi extends ChangeNotifier {
     if (expectedWire != null && expectedWire != wire) {
       throw StateError('The send mode changed. Confirm the attachment again.');
     }
-    final key = 'file:$wire:$name:$mime:${sha256.convert(bytes)}';
+    if (sendingUnencrypted(id) && !_unencryptedRoutes.containsKey(id)) {
+      await prepareSendMode(id);
+    }
+    if (account != accountKey || !matrixConnected) {
+      throw ApiException(409, 'session_changed');
+    }
+    final route = messageWire(id)!;
+    final key = 'file:$route:$name:$mime:${sha256.convert(bytes)}';
     final txn = _transactions.putIfAbsent(key, transactionId);
     final result = await _sendOnMatrix(
-      wire,
+      route,
       txn,
       (route, engine) => engine.sendAttachment(route, name, mime, bytes, txn),
     );

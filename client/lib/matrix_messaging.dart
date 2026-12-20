@@ -296,6 +296,7 @@ class MatrixMessaging extends ChangeNotifier {
     Future<String> Function(String)? storeLocation,
     Future<void> Function(Uri)? launch,
     Future<void> Function(Uri)? launchTemporaryApproval,
+    this.origin = 'https://chat.gravitas.cool',
     this.syncEnabled = true,
   }) : factory = factory ?? RustMatrixTransport.open,
        storage = storage ?? const SecureMatrixStorage(),
@@ -322,6 +323,10 @@ class MatrixMessaging extends ChangeNotifier {
            });
 
   final MatrixRequest request;
+  final String origin;
+  String? get issuer => _profile?['issuer'] as String?;
+  bool get verificationDeferred =>
+      _configuration?['verification_deferred'] == true;
   final VoidCallback changed;
   final MatrixFactory factory;
   final MatrixStorage storage;
@@ -341,10 +346,12 @@ class MatrixMessaging extends ChangeNotifier {
   final _unsavedSessions = <String, MatrixJson>{};
   List<MatrixJson> roomList = [];
   bool? deviceVerified;
+  String? deviceName;
 
   void _applyRooms(MatrixJson snapshot) {
     roomList = (snapshot['rooms'] as List).cast<MatrixJson>();
     deviceVerified = snapshot['device_verified'] as bool?;
+    deviceName = snapshot['device_name'] as String?;
   }
 
   final _avatars = <String, Uint8List>{};
@@ -532,7 +539,27 @@ class MatrixMessaging extends ChangeNotifier {
     }
   }
 
-  Future<void> connect({bool temporary = false}) async {
+  Future<void> connectWithGrant(MatrixJson grant) async {
+    if (connected) return;
+    if (_profile == null ||
+        connecting ||
+        grant['user_id'] != userId ||
+        grant['homeserver'] != issuer) {
+      throw StateError('Check the account and start sign-in again.');
+    }
+    final generation = _generation;
+    final location = await storeLocation('$_namespace-${_randomSecret()}');
+    _guard(generation);
+    await _finishLink({
+      ...grant,
+      'store': location,
+      'store_key': _randomSecret(),
+    }, generation);
+    _guard(generation);
+    if (!connected) throw StateError('Matrix sign-in did not finish.');
+  }
+
+  Future<void> connect({bool temporary = false, String? deviceName}) async {
     if (_profile == null || connected || connecting) return;
     final generation = _generation;
     _temporary = temporary;
@@ -560,6 +587,7 @@ class MatrixMessaging extends ChangeNotifier {
       }
       final data = <String, dynamic>{
         ...link,
+        if (deviceName != null) 'name': deviceName,
         'verifier': verifier,
         'store': temporary
             ? ''
@@ -688,6 +716,20 @@ class MatrixMessaging extends ChangeNotifier {
           });
           _guard(generation);
         }
+        if (data['name'] case final String name) {
+          try {
+            await engine.action({
+              'action': 'rename_device',
+              'device': '',
+              'name': name,
+            });
+            snapshot['device_name'] = name;
+          } catch (_) {
+            // Naming is optional. Keep the approved login and allow a retry
+            // in Encryption and devices if the homeserver is offline.
+          }
+          _guard(generation);
+        }
         _transport = engine;
         engine = null;
         _applyRooms(snapshot);
@@ -717,23 +759,41 @@ class MatrixMessaging extends ChangeNotifier {
   }
 
   Future<void> completeDeviceVerification() async {
-    if (!needsDeviceVerification) return;
+    if (!needsDeviceVerification && !verificationDeferred) return;
     final generation = _generation, engine = transport;
     final status = await engine.security();
     _guard(generation);
     if (!matrixDeviceVerificationComplete(status)) {
       throw StateError('Finish verifying this device before continuing.');
     }
+    await _finishOnboarding(generation, engine, verified: true);
+  }
+
+  Future<void> deferVerification() async {
+    if (!needsDeviceVerification) return;
+    await _finishOnboarding(_generation, transport, verified: false);
+  }
+
+  Future<void> _finishOnboarding(
+    int generation,
+    MatrixTransport engine, {
+    required bool verified,
+  }) async {
     await _serializeStorage(() async {
       _guard(generation);
       if (!connected || !identical(engine, transport)) {
         throw StateError('Matrix device changed');
       }
       final config = {..._configuration!}..remove('onboarding_pending');
+      if (verified) {
+        config.remove('verification_deferred');
+      } else {
+        config['verification_deferred'] = true;
+      }
       if (!_temporary) await storage.write(_sessionKey, jsonEncode(config));
       _guard(generation);
       _configuration = config;
-      deviceVerified = true;
+      deviceVerified = verified;
     });
     notifyListeners();
     changed();
@@ -983,6 +1043,7 @@ class MatrixMessaging extends ChangeNotifier {
     _profile = null;
     roomList = [];
     deviceVerified = null;
+    deviceName = null;
     _avatars.clear();
     _avatarRequests.clear();
     _avatarBytes = 0;

@@ -7,6 +7,45 @@ use matrix_sdk::{
 use serde_json::{Value, json};
 
 impl MatrixCore {
+    // Loaded pages older than the latest sync window also need another
+    // decryption pass after verification. Use the SDK and original room.
+    pub(super) async fn retry_decryption(&self, data: &Value) -> Result<String> {
+        let events = data["events"].as_array().context("Missing ciphertexts")?;
+        ensure!(events.len() <= 50, "Too many messages");
+        let mut restored = Vec::new();
+        for value in events {
+            if value["type"] != "m.room.encrypted"
+                || value["unsigned"]["redacted_because"].is_object()
+            {
+                continue;
+            }
+            let Some(id) = value["room_id"].as_str() else {
+                continue;
+            };
+            let Ok(room) = self.room(id) else { continue };
+            if room.state() != matrix_sdk::RoomState::Joined {
+                continue;
+            }
+            let event: matrix_sdk::ruma::serde::Raw<
+                matrix_sdk::ruma::events::room::encrypted::OriginalSyncRoomEncryptedEvent,
+            > = serde_json::from_value(value.clone())?;
+            let Ok(clear) = room.decrypt_event(&event, None).await else {
+                continue;
+            };
+            let Some(info) = clear.encryption_info() else {
+                continue;
+            };
+            let mut decrypted: Value = serde_json::from_str(clear.raw().json().get())?;
+            if decrypted["event_id"] == value["event_id"] {
+                decrypted["room_id"] = json!(id);
+                decrypted["river_encrypted"] = json!(true);
+                decrypted["river_sender_device"] = json!(info.sender_device);
+                restored.push(decrypted);
+            }
+        }
+        Ok(json!({"events":restored}).to_string())
+    }
+
     pub async fn thread(
         &self,
         room: String,

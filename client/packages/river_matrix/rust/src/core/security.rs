@@ -11,7 +11,7 @@ use matrix_sdk::{
     },
     ruma::{
         DeviceId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, api::client::uiaa::AuthData,
-        events::key::verification::VerificationMethod, time::Instant,
+        events::key::verification::VerificationMethod, serde::Base64, time::Instant,
     },
 };
 use matrix_sdk_common::timeout::timeout;
@@ -24,6 +24,7 @@ use super::connection::{MatrixCore, sdk_error};
 #[derive(Default)]
 pub(super) struct DeviceActivity {
     fetched: Option<Instant>,
+    names: HashMap<OwnedDeviceId, String>,
     last_seen: HashMap<OwnedDeviceId, Option<MilliSecondsSinceUnixEpoch>>,
 }
 
@@ -41,7 +42,11 @@ impl DeviceActivity {
         // verification requests, key recovery, or the rest of the snapshot.
         self.last_seen = devices.keys().map(|id| (id.to_owned(), None)).collect();
         if let Ok(Ok(response)) = timeout(client.devices(), Duration::from_secs(3)).await {
+            self.names.clear();
             for device in response.devices {
+                if let Some(name) = device.display_name {
+                    self.names.insert(device.device_id.clone(), name);
+                }
                 if let Some(seen) = self.last_seen.get_mut(&device.device_id) {
                     *seen = device.last_seen_ts;
                 }
@@ -61,6 +66,44 @@ fn verification_methods() -> Vec<VerificationMethod> {
 }
 
 impl MatrixCore {
+    pub(super) async fn rename_device(&self, id: &str, name: &str) -> Result<String> {
+        let name = name.trim();
+        ensure!(
+            !name.is_empty() && name.chars().count() <= 64 && !name.chars().any(char::is_control),
+            "Choose a device name of 1 to 64 characters"
+        );
+        let id = if id.is_empty() {
+            self.client.device_id().context("No device")?
+        } else {
+            <&DeviceId>::from(id)
+        };
+        self.client
+            .rename_device(id, name)
+            .await
+            .map_err(sdk_error)?;
+        let mut activity = self.device_activity.lock().await;
+        activity.names.insert(id.to_owned(), name.into());
+        activity.fetched = None;
+        Ok("{}".into())
+    }
+
+    pub(super) async fn sender_device(&self) -> serde_json::Value {
+        let id = self.client.device_id().expect("authenticated device");
+        let name = self.device_activity.lock().await.names.get(id).cloned();
+        let name = match name {
+            Some(name) => Some(name),
+            None => self
+                .client
+                .encryption()
+                .get_own_device()
+                .await
+                .ok()
+                .flatten()
+                .and_then(|d| d.display_name().map(str::to_owned)),
+        };
+        json!({"id":id,"name":name})
+    }
+
     pub async fn security(&self) -> Result<String> {
         self.active()?;
         let encryption = self.client.encryption();
@@ -122,6 +165,7 @@ impl MatrixCore {
         activity.refresh(&self.client, &devices).await;
         Ok(json!({
             "user_id": self.own_user, "device_id": self.client.device_id(),
+            "fingerprint": encryption.ed25519_key().await,
             "has_identity": identity.is_some(),
             "identity_verified": identity.is_some_and(|i| i.is_verified()),
             "device_verified": devices.devices().any(|device| {
@@ -134,7 +178,7 @@ impl MatrixCore {
             "recovery_state": format!("{:?}", encryption.recovery().state()),
             "device_activity_available": activity.last_seen.values().any(Option::is_some),
             "devices": devices.devices().map(|device| json!({
-                "device_id": device.device_id(), "name": device.display_name(),
+                "device_id": device.device_id(), "name": activity.names.get(device.device_id()).map(String::as_str).or_else(|| device.display_name()),
                 "last_seen_ts": activity.last_seen.get(device.device_id()),
                 "verified": device.is_verified(), "cross_signed": device.is_cross_signed_by_owner(),
                 "is_current": Some(device.device_id()) == self.client.device_id()
@@ -250,6 +294,62 @@ impl MatrixCore {
         Ok("{}".into())
     }
 
+    // Use the SDK's own verification payload inside the QR-authenticated
+    // channel. Check the peer bound to this transaction, not a mutable label.
+    pub(super) async fn link_payload(
+        &self,
+        flow: &str,
+        device: &str,
+        fingerprint: &str,
+    ) -> Result<String> {
+        let qr = self
+            .own_verification(flow)
+            .await?
+            .generate_qr_code()
+            .await
+            .map_err(sdk_error)?
+            .context("The other device has not accepted verification")?;
+        let peer = qr.other_device();
+        check_peer(
+            peer.device_id().as_str(),
+            peer.ed25519_key().map(|key| key.to_base64()),
+            device,
+            fingerprint,
+        )?;
+        let bytes: Base64 = Base64::new(qr.to_bytes()?);
+        Ok(json!({"code": bytes.encode()}).to_string())
+    }
+
+    pub(super) async fn receive_link(
+        &self,
+        flow: &str,
+        device: &str,
+        fingerprint: &str,
+        code: &str,
+    ) -> Result<String> {
+        let request = self.own_verification(flow).await?;
+        let VerificationRequestState::Ready {
+            other_device_data, ..
+        } = request.state()
+        else {
+            bail!("Device verification is not ready")
+        };
+        let peer = &other_device_data;
+        check_peer(
+            peer.device_id().as_str(),
+            peer.ed25519_key().map(|key| key.to_base64()),
+            device,
+            fingerprint,
+        )?;
+        let bytes: Base64 = Base64::parse(code)?;
+        request
+            .scan_qr_code(QrVerificationData::from_bytes(bytes.into_inner())?)
+            .await
+            .map_err(sdk_error)?
+            .context("This code does not match this device")?;
+        Ok("{}".into())
+    }
+
     pub async fn verification_qr(&self, flow: String) -> Result<String> {
         let qr = self
             .own_verification(&flow)
@@ -330,7 +430,27 @@ impl MatrixCore {
     }
 }
 
+fn check_peer(peer: &str, key: Option<String>, id: &str, fingerprint: &str) -> Result<()> {
+    ensure!(
+        peer == id && key.as_deref() == Some(fingerprint),
+        "The other device changed. Scan a new code."
+    );
+    Ok(())
+}
+
+pub(super) fn read_link_image(data: &str) -> Result<String> {
+    ensure!(data.len() <= 24 * 1024 * 1024, "QR image is too large");
+    let bytes: Base64 = Base64::parse(data)?;
+    let value = decode_image(&bytes.into_inner(), b"RIVER1:")?;
+    ensure!(value.len() <= 1024, "Invalid device code");
+    Ok(json!({"code":String::from_utf8(value)?}).to_string())
+}
+
 fn decode_qr(bytes: &[u8]) -> Result<Vec<u8>> {
+    decode_image(bytes, b"MATRIX")
+}
+
+fn decode_image(bytes: &[u8], prefix: &[u8]) -> Result<Vec<u8>> {
     ensure!(bytes.len() <= 16 * 1024 * 1024, "QR image is too large");
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = image::Limits::default();
@@ -347,12 +467,12 @@ fn decode_qr(bytes: &[u8]) -> Result<Vec<u8>> {
     ) {
         let Ok(code) = code else { continue };
         if let Ok(decoded) = code.decode() {
-            if decoded.payload.starts_with(b"MATRIX") {
+            if decoded.payload.starts_with(prefix) {
                 return Ok(decoded.payload);
             }
         }
     }
-    bail!("No Matrix verification QR code was found in this image")
+    bail!("No matching QR code was found in this image")
 }
 
 #[cfg(test)]

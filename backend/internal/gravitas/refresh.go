@@ -135,7 +135,7 @@ func (c *Client) rotate(ctx context.Context, got AppSession) (string, error) {
 	a.AccessExpires = time.Now().Unix() + tokens.ExpiresIn
 	a.CheckToken = tokens.CheckToken
 	a.CheckExpires = min(a.CheckExpires, time.Now().Unix()+tokens.CheckTTL)
-	value, _, err := c.encodeAppSession(a, a.AccessToken, got.ExpiresAt)
+	value, _, err := c.EncodeAppSession(a, a.AccessToken, got.ExpiresAt)
 	return value, err
 }
 
