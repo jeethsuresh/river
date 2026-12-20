@@ -67,8 +67,26 @@ internal object StorePush {
             }.forEach { manager.cancel(it.tag, it.id) }
         }
     }
+    // notify() queues work in Android. A room alert may not appear in
+    // activeNotifications yet, even though deliver() has saved its ticket.
+    // Read the keys directly: pending() drops tickets after a session change.
+    internal fun alertsToCancel(active: List<Pair<String?, Int>>, keys: Set<String>) = buildSet {
+        for ((tag, id) in active) {
+            if (tag != null && tag.startsWith("river:")) add(tag to id)
+        }
+        for (key in keys) {
+            if (key.startsWith("pending:")) add("river:room:" + key.removePrefix("pending:") to 1)
+        }
+    }
+
+    private fun cancelMessageAlerts(c: Context) {
+        val manager = c.getSystemService(NotificationManager::class.java)
+        val active = manager.activeNotifications.map { it.tag to it.id }
+        alertsToCancel(active, prefs(c).all.keys).forEach { (tag, id) -> manager.cancel(tag, id) }
+    }
+
     @Synchronized fun clear(c: Context) {
-        c.getSystemService(NotificationManager::class.java).activeNotifications.filter { it.tag?.startsWith("river:") == true }.forEach { c.getSystemService(NotificationManager::class.java).cancel(it.tag, it.id) }
+        cancelMessageAlerts(c)
         ConversationBubbles.clear(c)
         // Preserve only this device's explicit per-account opt-in.
         val editor = prefs(c).edit()
@@ -85,10 +103,10 @@ internal object StorePush {
         val subject = prefs(c).getString("subject", null) ?: return
         check(prefs(c).edit().putBoolean("enabled:$subject", value).commit())
         if (!value) {
+            cancelMessageAlerts(c)
             val editor = prefs(c).edit()
             prefs(c).all.keys.filter { it.startsWith("pending:") }.forEach { editor.remove(it) }
             check(editor.commit())
-            c.getSystemService(NotificationManager::class.java).activeNotifications.filter { it.tag?.startsWith("river:") == true }.forEach { c.getSystemService(NotificationManager::class.java).cancel(it.tag, it.id) }
         }
     }
     fun prepare(c: Context) {
