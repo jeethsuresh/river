@@ -75,7 +75,9 @@ jobs:
           flutter --no-version-check pub get --enforce-lockfile
           flutter --no-version-check analyze --no-pub
           flutter --no-version-check test --no-pub
-          flutter --no-version-check build ios --config-only --release --no-codesign --no-pub
+          flutter --no-version-check build ios --config-only --release --no-codesign --no-pub \
+            --dart-define=APP_VERSION="$(awk -F'[ +]' '/^version:/ {print $2}' pubspec.yaml)" \
+            --dart-define=RELEASE_DATE="$(date -u +%F)"
           (cd ios && pod install --deployment)
       - name: Archive, sign and verify the IPA
         env:
