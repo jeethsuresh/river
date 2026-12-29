@@ -52,7 +52,9 @@ const reactionEmojis = [
   '🌈',
   '☕',
 ];
-Json rendered(Json e) => (e['rendered_content'] ?? e['content']) as Json;
+Json rendered(Json e) => e['type'] == 'm.room.encrypted'
+    ? {}
+    : (e['rendered_content'] ?? e['content']) as Json;
 
 Uri? contentLink(String? value) {
   if (value == null || value.trim().isEmpty) return null;
@@ -591,6 +593,43 @@ class _MatrixReactionStickerState extends State<_MatrixReactionSticker> {
   );
 }
 
+Future<void> requestMissingMessages(
+  BuildContext context,
+  RiverApi app,
+  String room,
+  List<Json> events,
+) async {
+  if (app.requestingMessages || app.readOnly || !app.matrixConnected) return;
+  final account = app.accountKey;
+  if (app.matrix.deviceVerified != true) {
+    await showDeviceCode(context, app.matrix);
+    if (!context.mounted ||
+        account != app.accountKey ||
+        app.matrix.deviceVerified != true) {
+      return;
+    }
+  }
+  String text;
+  try {
+    final result = await app.requestMissingMessages(room, events);
+    if (result.sent + result.pending == 0) {
+      text =
+          'Couldn’t request copies. Check that the sender has a verified device and try again after syncing.';
+    } else if (result.unavailable > 0) {
+      text =
+          'Requested some encrypted copies. Try again after syncing for the others.';
+    } else if (result.sent > 0) {
+      text = 'Requested encrypted copies from the original senders.';
+    } else {
+      text = 'Already requested. Waiting for the senders.';
+    }
+  } catch (_) {
+    text = 'Couldn’t request messages. Try again after syncing.';
+  }
+  if (!context.mounted || account != app.accountKey) return;
+  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+}
+
 class ContentCard extends StatelessWidget {
   const ContentCard({
     super.key,
@@ -602,7 +641,6 @@ class ContentCard extends StatelessWidget {
     this.publicPostId,
     this.audience,
     this.threadControl,
-    this.unencrypted,
   });
   final RiverApi app;
   final String room;
@@ -611,54 +649,9 @@ class ContentCard extends StatelessWidget {
   final Future<void> Function()? changed;
   final String? publicPostId, audience;
   final Widget? threadControl;
-  final Future<void> Function()? unencrypted;
   @override
   Widget build(BuildContext context) {
-    if (needsRoomKey(event)) {
-      final count = event['missing_count'] as int? ?? 1;
-      return Card(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                count == 1 ? 'Encrypted message' : '$count encrypted messages',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              const SizedBox(height: 4),
-              const Text(
-                'Link a verified device to get the missing keys. Older messages stay encrypted until their keys arrive.',
-              ),
-              Wrap(
-                spacing: 8,
-                children: [
-                  FilledButton.icon(
-                    icon: const Icon(Icons.qr_code),
-                    label: const Text('Verify session'),
-                    onPressed: !app.matrixConnected
-                        ? null
-                        : () async {
-                            await showDeviceCode(
-                              context,
-                              app.matrix,
-                              unencrypted: unencrypted,
-                            );
-                            if (context.mounted) await changed?.call();
-                          },
-                  ),
-                  if (unencrypted != null)
-                    TextButton(
-                      onPressed: unencrypted,
-                      child: const Text('Send unencrypted'),
-                    ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      );
-    }
+    if (event['type'] == 'm.room.encrypted') return const SizedBox.shrink();
     final c = rendered(event);
     final sent = DateTime.fromMillisecondsSinceEpoch(
       event['origin_server_ts'] as int,
@@ -1304,7 +1297,25 @@ class _ThreadScreenState extends State<ThreadScreen> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Thread')),
+    appBar: AppBar(
+      title: const Text('Thread'),
+      actions: [
+        if (widget.app.matrixConnected &&
+            ((root != null && needsRoomKey(root!)) || events.any(needsRoomKey)))
+          IconButton(
+            tooltip: 'Request missing messages',
+            onPressed: widget.app.readOnly
+                ? null
+                : () => requestMissingMessages(
+                    context,
+                    widget.app,
+                    widget.room,
+                    [if (root != null) root!, ...events],
+                  ),
+            icon: const Icon(Icons.restore),
+          ),
+      ],
+    ),
     body: Column(
       children: [
         if (error != null)
@@ -1320,7 +1331,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
             controller: scroll,
             padding: const EdgeInsets.all(12),
             children: [
-              if (root != null)
+              if (root != null && !needsRoomKey(root!))
                 ContentCard(
                   app: widget.app,
                   room: widget.room,
@@ -1334,13 +1345,16 @@ class _ThreadScreenState extends State<ThreadScreen> {
                   onPressed: loading ? null : () => load(older: true),
                   child: const Text('Load earlier replies'),
                 ),
-              if (loaded && events.isEmpty && root != null)
+              if (loaded &&
+                  events.isEmpty &&
+                  root != null &&
+                  !needsRoomKey(root!))
                 const Padding(
                   padding: EdgeInsets.all(20),
                   child: Text('Start the thread.'),
                 ),
               CommentTree(
-                events: bundleMissingKeys(events),
+                events: readableMessages(events),
                 parentOf: getReplyParent,
                 replyTarget: parent?['event_id'] as String?,
                 composer: replyComposer(),

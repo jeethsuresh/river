@@ -1034,7 +1034,7 @@ async fn unverified_session_delivery(fresh: &MatrixCore, peer: &MatrixCore) -> R
     Ok(())
 }
 
-async fn encrypted_notification_previews(first: &MatrixCore) -> Result<()> {
+async fn notification_device() -> Result<(MatrixCore, std::path::PathBuf)> {
     let store =
         std::env::temp_dir().join(format!("river-notification-test-{}", uuid::Uuid::new_v4()));
     let client = fixture_client_at(
@@ -1062,6 +1062,11 @@ async fn encrypted_notification_previews(first: &MatrixCore) -> Result<()> {
         "homeserver":"https://native.test:8448","user_id":peer.own_user,
         "session":peer.credentials().await?});
     crate::ios::tests::install(config);
+    Ok((peer, store))
+}
+
+async fn encrypted_notification_previews(first: &MatrixCore) -> Result<()> {
+    let (peer, store) = notification_device().await?;
     step(&[first, &peer]).await?;
     let mut create = create_room::v3::Request::new();
     create.name = Some("Notification friends".into());
@@ -1655,5 +1660,180 @@ async fn temporary_device_receives_federated_message(
     );
     remote.close(true).await?;
     println!("RIVER MATRIX upgraded SQLite session and temporary QR onboarding over Synapse PASS");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the isolated Gravitas fixture"]
+async fn synced_and_new_devices_recover_missing_messages() -> Result<()> {
+    Box::pin(device_delivery()).await
+}
+
+async fn bootstrap_repair_device(core: &MatrixCore) -> Result<()> {
+    let setup: Value = serde_json::from_str(&core.setup_recovery(None).await?)?;
+    if let Some(auth) = setup.get("authentication") {
+        core.setup_recovery(Some(
+            json!({
+                "type": "m.login.password", "session": auth["session"],
+                "identifier": {"type":"m.id.user","user":core.own_user},
+                "password":"password123"
+            })
+            .to_string(),
+        ))
+        .await?;
+    }
+    core.sync().await?;
+    Ok(())
+}
+
+async fn device_delivery() -> Result<()> {
+    let mut sender = device_as("DELIVERY-SENDER", "deactclient").await?;
+    let first = device_as("DELIVERY-FIRST", "deactlater").await?;
+    let second = device_as("DELIVERY-SECOND", "deactlater").await?;
+    sender.local_key = Some(zeroize::Zeroizing::new(uuid::Uuid::new_v4().to_string()));
+    step(&[&first, &second, &sender]).await?;
+    Box::pin(bootstrap_repair_device(&sender)).await?;
+    let mut request = create_room::v3::Request::new();
+    request.is_direct = true;
+    request.preset = Some(create_room::v3::RoomPreset::PrivateChat);
+    request.invite = vec![first.own_user.clone()];
+    request.initial_state = vec![serde_json::from_value(json!({
+        "type":"m.room.encryption","state_key":"","content":{"algorithm":"m.megolm.v1.aes-sha2"}
+    }))?];
+    let r = sender.client.create_room(request).await?;
+    let room = r.room_id();
+    step(&[&sender, &first]).await?;
+    first.client.join_room_by_id(room).await?;
+    step(&[&first, &second, &sender, &sender]).await?;
+
+    async fn message(
+        from: &MatrixCore,
+        id: &RoomId,
+        tag: &str,
+    ) -> Result<matrix_sdk::ruma::OwnedEventId> {
+        let sent: Value = serde_json::from_str(
+            &from
+                .send(
+                    id.to_string(),
+                    "m.room.message".into(),
+                    json!({"msgtype":"m.text","body":tag}).to_string(),
+                    uuid::Uuid::new_v4().to_string(),
+                )
+                .await?,
+        )?;
+        assert_eq!(sent["river_encrypted"], true);
+        let event = EventId::parse(sent["event_id"].as_str().context("No event")?)?;
+        assert_encrypted_wire_event(from, id, &event, tag).await?;
+        Ok(event)
+    }
+
+    let baseline = message(&sender, room, "baseline").await?;
+    for client in [&first, &second] {
+        assert_eq!(
+            decrypted_event(client, room, &baseline).await?["content"]["body"],
+            "baseline"
+        );
+    }
+    step(&[&sender]).await?;
+    let (third, store) = Box::pin(notification_device()).await?;
+    step(&[&third, &third]).await?;
+    Box::pin(bootstrap_repair_device(&third)).await?;
+    assert_eq!(third.room(room.as_str())?.state(), RoomState::Joined);
+    assert!(
+        sender
+            .client
+            .encryption()
+            .get_device(&third.own_user, third.client.device_id().unwrap())
+            .await?
+            .is_none()
+    );
+    // The iOS app is closed with its device registered.
+    third.close(false).await?;
+    drop(third);
+    // Old send path: third is registered, but the sender has not polled.
+    let missed = r
+        .send_raw(
+            "m.room.message",
+            json!({"msgtype":"m.text","body":"old send"}),
+        )
+        .await?
+        .response
+        .event_id;
+    // A second device of the sender also starts between syncs.
+    let other = device_as("DELIVERY-OTHER-SENDER", "deactclient").await?;
+    step(&[&other, &other]).await?;
+    // Still no sender sync. No recipient syncs between these two sends.
+    let current = message(&sender, room, "new send").await?;
+    let later = message(&sender, room, "later send").await?;
+    // Exercise the native notification path first, then reopen the same
+    // encrypted SQLite store as the foreground app would.
+    let ticket = json!({"subject":"notification-recipient","store":store,"generation":"fixture-login",
+        "room_id":room,"event_id":later});
+    let preview = Box::pin(crate::ios::notification(&ticket)).await?;
+    assert_eq!(preview["body"], "later send");
+    let config = crate::ios::configuration(store.to_str().unwrap())?.unwrap();
+    let third = Box::pin(crate::ios::open(&config)).await?;
+    let hidden: Value =
+        serde_json::from_str(&third.notification(room.as_str(), missed.as_str()).await?)?;
+    assert!(hidden.get("body").is_none());
+    println!("RIVER MATRIX offline iOS store and notification sync PASS");
+    for client in [&first, &second, &third, &other] {
+        for (event, body) in [(&later, "later send"), (&current, "new send")] {
+            assert_eq!(
+                decrypted_event(client, room, event).await?["content"]["body"],
+                body
+            );
+        }
+    }
+    println!("RIVER MATRIX registered devices before sender sync PASS");
+    let locked: Value = serde_json::from_str(&third.history(room.to_string(), None).await?)?;
+    let old = locked["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["event_id"] == missed.as_str())
+        .unwrap();
+    assert_eq!(old["type"], "m.room.encrypted");
+    let action = json!({"action":"request_messages","events":[{"room":room,"event":missed}]});
+    let sent: Value = serde_json::from_str(&third.action(action.to_string()).await?)?;
+    assert_eq!(sent["sent"], 1);
+    let repeated: Value = serde_json::from_str(&third.action(action.to_string()).await?)?;
+    assert_eq!(repeated["pending"], 1);
+    // A pending request must survive a restart while the sender is offline.
+    third.close(false).await?;
+    drop(third);
+    step(&[&sender]).await?;
+    let config = crate::ios::configuration(store.to_str().unwrap())?.unwrap();
+    let third = Box::pin(crate::ios::open(&config)).await?;
+    step(&[&third, &sender, &third]).await?;
+    let restored = decrypted_event(&third, room, &missed).await?;
+    assert_eq!(restored["river_recovered"], true);
+    assert_eq!(restored["content"]["body"], "old send");
+    assert_eq!(restored["origin_server_ts"], old["origin_server_ts"]);
+    assert_encrypted_wire_event(&third, room, &missed, "old send").await?;
+    let page: Value = serde_json::from_str(&third.history(room.to_string(), None).await?)?;
+    assert_eq!(
+        page["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["content"]["body"] == "old send")
+            .count(),
+        1
+    );
+    r.redact(&missed, None, None).await?;
+    step(&[&third]).await?;
+    let page: Value = serde_json::from_str(&third.history(room.to_string(), None).await?)?;
+    assert!(
+        !page["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["content"]["body"] == "old send")
+    );
+    for core in [other, third, second, first, sender] {
+        core.close(true).await?;
+    }
+    println!("RIVER MATRIX device-only encrypted repair and redaction PASS");
     Ok(())
 }

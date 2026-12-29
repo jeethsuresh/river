@@ -1,8 +1,10 @@
 {
   "schemaVersion": 1,
-  "version": "0.17.1",
-  "versionCode": 54,
+  "version": "0.18.0",
+  "versionCode": 55,
   "changes": [
-    "See the app version and release date in Settings."
+    "River checks for newly signed-in devices before sending encrypted messages and files.",
+    "Chats and threads hide messages this device cannot open. Messages appear in their original position when recovered.",
+    "Choose Request missing messages in the conversation menu to ask senders for encrypted copies. Recovery needs an approved device with access to the original."
   ]
 }

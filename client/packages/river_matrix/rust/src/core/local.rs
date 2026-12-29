@@ -40,9 +40,23 @@ impl MatrixCore {
             }
             _ => anyhow::bail!("Invalid local scope"),
         };
-        let store = self.client.state_store();
         if write {
-            let value = data.get("value").context("Missing local value")?;
+            self.protected_record(
+                &key,
+                Some(data.get("value").context("Missing local value")?),
+            )
+            .await?;
+            Ok("{}".into())
+        } else {
+            Ok(json!({"value": self.protected_record(&key, None).await?}).to_string())
+        }
+    }
+
+    // Keep recovery records separate from the UI-accessible scopes.
+    pub(super) async fn protected_record(&self, key: &str, write: Option<&Value>) -> Result<Value> {
+        self.active()?;
+        let store = self.client.state_store();
+        if let Some(value) = write {
             ensure!(value.is_object() || value.is_null(), "Invalid local value");
             if value.is_null() {
                 store
@@ -68,7 +82,7 @@ impl MatrixCore {
                     .await
                     .map_err(sdk_error)?;
             }
-            Ok("{}".into())
+            Ok(Value::Null)
         } else {
             let value = store
                 .get_custom_value(key.as_bytes())
@@ -86,7 +100,7 @@ impl MatrixCore {
                     Ok(record["value"].clone())
                 })
                 .transpose()?;
-            Ok(json!({"value": value}).to_string())
+            Ok(value.unwrap_or(Value::Null))
         }
     }
 }

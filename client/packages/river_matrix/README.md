@@ -10,7 +10,21 @@ River device codes use a five-minute request ID, the River origin, purpose, targ
 
 QR verification advertises `m.qr_code.show.v1`, `m.qr_code.scan.v1` and `m.reciprocate.v1`, with SAS number comparison as a fallback. The SDK validates binary QR transaction/device/master keys and requires confirmation on the displaying device before it trusts the other device. Cross-signing, encrypted secret sharing, secret storage and encrypted room-key backups use the SDK implementations. Verification is restricted to the current user's own devices. Image scanning works on all six platforms; camera availability depends on the device and browser. Native camera capture removes the plugin's temporary frame immediately after reading it.
 
-Build web assets from the locked sources before building the Flutter application:
+## Encrypted delivery and recovery
+
+Before sending chat messages, stickers or attachments to an encrypted room, River refreshes device keys for the SDK's active members, including the local account. The SDK distributes Megolm keys using its normal trust policy. A device must have registered its encryption keys and still be eligible for delivery. The sender cannot guarantee that a device has already synced, that a remote server will deliver queued keys, or that a later login can open earlier messages.
+
+River keeps missing ciphertext in the account cache and retries when keys arrive. **Request missing messages** asks for individual copies of loaded events. Both directions use the Matrix SDK's encrypted Olm to-device transport. Neither event goes into the room timeline.
+
+- `cool.gravitas.river.request_message.v1` contains a `reference` with the original room, event and Megolm session IDs and a random request UUID. River looks up the original on the homeserver to determine the sender and targets that account's approved devices.
+- `cool.gravitas.river.reencrypted_message.v1` echoes the reference and includes only the original message or sticker type and content in `copy`. The sender's verified device checks its own decrypted original, redaction status and membership. The requester must have the same join event at the time of the message and now. Even a membership profile update can prevent recovery. The reply goes only to the requesting device.
+- Both ends require an SDK-authenticated Olm envelope, current matching device key, a verified or owner-signed peer device and no known identity verification violation. The receiving device also checks the pending request, room, original sender, event and session. Pending requests and replies use the local device's encrypted store. Duplicate replies cannot add a new timeline row, overwrite readable content or restore a known redaction.
+
+These events never forward a room session key or trigger an unencrypted send. Older clients can continue using ordinary Matrix key sharing. If a sender has no compatible verified device with access, the message stays hidden.
+
+## Building and testing
+
+Build web assets from the locked sources before building the Flutter application.
 
 ```sh
 bash scripts/matrix-toolchain.sh

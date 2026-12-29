@@ -2,13 +2,15 @@
   "name": "River",
   "directory": "client",
   "engine": "flutter",
-  "version": "0.17.1",
-  "versionCode": 17001,
+  "version": "0.18.0",
+  "versionCode": 18000,
   "flutterVersion": "3.47.7",
   "flutterRevision": "abaf9c523780a608bd46686fd5e53740a07077f8",
   "defines": [],
   "changes": [
-    "See the app version and release date in Settings."
+    "River checks for newly signed-in devices before sending encrypted messages and files.",
+    "Chats and threads hide messages this device cannot open. Messages appear in their original position when recovered.",
+    "Choose Request missing messages in the conversation menu to ask senders for encrypted copies. Recovery needs an approved device with access to the original."
   ],
   "schemaVersion": 1,
   "slug": "river",

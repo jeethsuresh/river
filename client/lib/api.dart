@@ -1419,6 +1419,68 @@ class RiverApi extends ChangeNotifier {
     }
   }
 
+  int? _requestGeneration;
+  bool get requestingMessages => _requestGeneration == _generation;
+
+  Future<({int sent, int pending, int unavailable})> requestMissingMessages(
+    String id,
+    Iterable<Json> source,
+  ) async {
+    requireNetwork();
+    if (requestingMessages ||
+        !matrixConnected ||
+        matrix.deviceVerified != true) {
+      throw StateError(
+        'Verify this device before requesting encrypted copies.',
+      );
+    }
+    final generation = _generation, engine = matrix.transport;
+    final rooms = conversationWires(id).where(wireEncrypted).toSet();
+    final missing = <(String, String)>{
+      for (final e in source.where(needsRoomKey))
+        if (e['room_id'] case final String room when rooms.contains(room))
+          if (e['event_id'] case final String event) (room, event),
+    }.toList().reversed.toList();
+    void guard() {
+      if (_disposed ||
+          generation != _generation ||
+          !matrixConnected ||
+          engine != matrix.transport ||
+          !conversationWires(id).toSet().containsAll(rooms)) {
+        throw ApiException(409, 'session_changed');
+      }
+    }
+
+    _requestGeneration = generation;
+    notifyListeners();
+    var sent = 0, pending = 0;
+    try {
+      for (var start = 0; start < missing.length; start += 20) {
+        guard();
+        final result = await engine.action({
+          'action': 'request_messages',
+          'events': [
+            for (final (room, event) in missing.skip(start).take(20))
+              {'room': room, 'event': event},
+          ],
+        });
+        guard();
+        sent += result['sent'] as int? ?? 0;
+        pending += result['pending'] as int? ?? 0;
+      }
+      return (
+        sent: sent,
+        pending: pending,
+        unavailable: missing.length - sent - pending,
+      );
+    } finally {
+      if (_requestGeneration == generation) {
+        _requestGeneration = null;
+        if (!_disposed) notifyListeners();
+      }
+    }
+  }
+
   int _retryOffset = 0;
   bool _retryingKeys = false;
 
@@ -1427,7 +1489,7 @@ class RiverApi extends ChangeNotifier {
     int revision,
     Set<Object?> latest,
   ) async {
-    if (_retryingKeys || !matrixConnected || matrix.deviceVerified != true) {
+    if (_retryingKeys || !matrixConnected) {
       return;
     }
     final locked = events
@@ -2353,6 +2415,8 @@ class RiverApi extends ChangeNotifier {
     notifyListeners();
   }
 
+  int _threadRetryOffset = 0;
+
   Future<Json> thread(
     String room,
     String event, {
@@ -2365,10 +2429,21 @@ class RiverApi extends ChangeNotifier {
     final managedSpace =
         group(room)?['kind'] == 'space' && group(room)?['matrix_only'] != true;
     if (matrixConnected && wire != null && !managedSpace) {
+      final generation = _generation, engine = matrix.transport;
+      void guard() {
+        if (_disposed ||
+            generation != _generation ||
+            !matrixConnected ||
+            engine != matrix.transport) {
+          throw ApiException(409, 'session_changed');
+        }
+      }
+
       Json? cached;
       try {
         cached = await matrix.readLocal('thread', room: wire, event: event);
       } catch (_) {}
+      guard();
       Json result;
       if (readOnly) {
         result =
@@ -2381,9 +2456,43 @@ class RiverApi extends ChangeNotifier {
           result = await matrix.readNetwork(
             (transport) => transport.thread(wire, event, before),
           );
+          guard();
           final page = (result['events'] as List).cast<Json>();
           final previous = ((cached?['events'] as List?) ?? []).cast<Json>();
           final updates = {for (final e in page) e['event_id']: e};
+          // Older thread pages aren't returned by a refresh. Apply arriving
+          // keys and device replies to those saved rows too.
+          final locked = previous
+              .where(
+                (e) => needsRoomKey(e) && !updates.containsKey(e['event_id']),
+              )
+              .toList();
+          if (locked.isNotEmpty) {
+            final batch = locked
+                .skip(_threadRetryOffset % locked.length)
+                .take(50)
+                .toList();
+            _threadRetryOffset =
+                (_threadRetryOffset + batch.length) % locked.length;
+            try {
+              final restored = await engine.action({
+                'action': 'retry_decryption',
+                'events': [
+                  for (final e in batch) {...e, 'room_id': wire},
+                ],
+              });
+              for (final e
+                  in (restored['events'] as List? ?? []).cast<Json>()) {
+                if (e['room_id'] == wire &&
+                    batch.any((b) => b['event_id'] == e['event_id'])) {
+                  updates[e['event_id']] = e;
+                }
+              }
+            } catch (_) {
+              // Keep the encrypted rows for a later sync.
+            }
+            guard();
+          }
           final known = previous.map((e) => e['event_id']).toSet();
           final kept = [for (final e in previous) updates[e['event_id']] ?? e];
           final added = page.where((e) => !known.contains(e['event_id']));
@@ -2400,6 +2509,7 @@ class RiverApi extends ChangeNotifier {
           result = cached;
         }
       }
+      guard();
       final rendered = renderMatrixTimeline([
         {...result['root'] as Json, 'room_id': wire},
         for (final reply in (result['events'] as List).cast<Json>())

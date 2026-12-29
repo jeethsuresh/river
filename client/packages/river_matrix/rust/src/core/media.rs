@@ -20,16 +20,25 @@ impl MatrixCore {
         self.active()?;
         let encoded = data["bytes"].as_str().context("Missing attachment bytes")?;
         const MAX_BYTES: usize = 32 * 1024 * 1024;
-        ensure!(encoded.len() <= MAX_BYTES.div_ceil(3) * 4, "Attachment too large");
+        ensure!(
+            encoded.len() <= MAX_BYTES.div_ceil(3) * 4,
+            "Attachment too large"
+        );
         let decoded: Base64 = Base64::parse(encoded)?;
         let bytes = decoded.into_inner();
         ensure!(
             !bytes.is_empty() && bytes.len() <= MAX_BYTES,
             "Invalid attachment size"
         );
-        let mime: mime::Mime = data["mime"].as_str().context("Missing MIME type")?.parse()?;
+        let mime: mime::Mime = data["mime"]
+            .as_str()
+            .context("Missing MIME type")?
+            .parse()?;
         let result = if data["encrypted"].as_bool() == Some(false) {
-            ensure!(mime.type_() == mime::IMAGE, "Only sticker reactions use public uploads");
+            ensure!(
+                mime.type_() == mime::IMAGE,
+                "Only sticker reactions use public uploads"
+            );
             let uri = self
                 .client
                 .media()
@@ -64,6 +73,7 @@ impl MatrixCore {
         let room = self.writable_room(&room)?;
         room.request_encryption_state().await.map_err(sdk_error)?;
         self.check_fallback_send(&room).await?;
+        Box::pin(self.refresh_recipients(&room)).await?;
         let mime: mime::Mime = content_type.parse()?;
         let mut extra = serde_json::Map::new();
         extra.insert(

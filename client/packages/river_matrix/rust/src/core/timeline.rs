@@ -26,6 +26,10 @@ impl MatrixCore {
             if room.state() != matrix_sdk::RoomState::Joined {
                 continue;
             }
+            if let Some(message) = self.repaired_event(&room, value).await {
+                restored.push(message);
+                continue;
+            }
             let event: matrix_sdk::ruma::serde::Raw<
                 matrix_sdk::ruma::events::room::encrypted::OriginalSyncRoomEncryptedEvent,
             > = serde_json::from_value(value.clone())?;
@@ -76,7 +80,11 @@ impl MatrixCore {
                 Ok(value)
             })
             .collect();
-        Ok(json!({"root":root,"events":events?,"next_cursor":page.next_batch_token}).to_string())
+        let mut events = events?;
+        self.apply_repairs(&room, std::slice::from_mut(&mut root))
+            .await;
+        self.apply_repairs(&room, &mut events).await;
+        Ok(json!({"root":root,"events":events,"next_cursor":page.next_batch_token}).to_string())
     }
 
     pub(crate) async fn reaction(&self, data: &Value) -> Result<()> {

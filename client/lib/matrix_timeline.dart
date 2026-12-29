@@ -35,6 +35,7 @@ List<MatrixEvent> renderMatrixTimeline(List<MatrixEvent> raw, String? ownUser) {
       event['removed'] = true;
       continue;
     }
+    if (needsRoomKey(event)) continue;
     final content = event['content'] as Map? ?? {};
     final thread = crossRoomThread(event);
     if (event['type'] == 'm.room.message' &&
@@ -114,8 +115,9 @@ List<MatrixEvent> renderMatrixTimeline(List<MatrixEvent> raw, String? ownUser) {
   return events
       .where(
         (e) =>
+            needsRoomKey(e) ||
             ((e['content'] as Map?)?['m.relates_to'] as Map?)?['rel_type'] !=
-            'm.replace',
+                'm.replace',
       )
       .toList();
 }
@@ -125,21 +127,10 @@ bool needsRoomKey(MatrixEvent event) =>
     event['removed'] != true &&
     (event['unsigned'] as Map?)?['redacted_because'] == null;
 
-/// A presentation pass over visible rows. Keep each ciphertext in the cache
-/// so a subsequent sync can split the run wherever a key has arrived.
-List<MatrixEvent> bundleMissingKeys(Iterable<MatrixEvent> visible) {
-  final rows = <MatrixEvent>[];
-  for (final event in visible) {
-    if (!needsRoomKey(event)) {
-      rows.add(event);
-    } else if (rows.isNotEmpty && needsRoomKey(rows.last)) {
-      rows.last['missing_count'] = (rows.last['missing_count'] as int) + 1;
-    } else {
-      rows.add({...event, 'missing_count': 1});
-    }
-  }
-  return rows;
-}
+/// Keep ciphertext in the account cache so later key delivery can replace
+/// the original in place. Never make it a row, even in a cached thread.
+List<MatrixEvent> readableMessages(Iterable<MatrixEvent> events) =>
+    events.where((event) => event['type'] != 'm.room.encrypted').toList();
 
 /// Show the most recent observed send per device in this conversation. Names
 /// are labels, never evidence of trust. Encryption comes from the SDK or the
