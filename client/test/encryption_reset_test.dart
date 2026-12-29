@@ -44,8 +44,9 @@ class _ChangedTransport extends FallbackTransport {
 
   @override
   Future<Json> action(Json payload) async {
-    if (payload['action'] != 'acknowledge_identities')
+    if (payload['action'] != 'acknowledge_identities') {
       return super.action(payload);
+    }
     if (payload['identity_changes'][bob] != pending) {
       throw StateError('Unexpected identity');
     }
