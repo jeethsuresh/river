@@ -13,7 +13,7 @@ impl MatrixCore {
         let scope = data["scope"].as_str().context("Missing local scope")?;
         let key = match scope {
             "overview" => "river.ui.v1.overview".to_owned(),
-            "history" | "draft" | "thread" => {
+            "history" | "draft" | "thread" | "identity" => {
                 let room_id = matrix_sdk::ruma::RoomId::parse(
                     data["room"].as_str().context("Missing room")?,
                 )?;
