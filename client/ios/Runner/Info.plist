@@ -66,6 +66,8 @@
 	<string>River uses your microphone when you join a call.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>River uses your camera when you turn on video during a call.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>River saves incoming photos and videos only for conversations you choose.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>River lets you choose photos to share in a conversation.</string>
 	<key>RiverKeychainGroup</key>

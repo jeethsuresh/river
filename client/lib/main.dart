@@ -34,6 +34,7 @@ import 'composer_attachments.dart';
 import 'share_destination.dart';
 import 'shared_files.dart';
 import 'media_widgets.dart';
+import 'conversation_media_settings.dart';
 
 import 'package:flutter_quill/flutter_quill.dart'
     show FlutterQuillLocalizations;
@@ -240,6 +241,7 @@ class _RiverAppState extends State<RiverApp> with WidgetsBindingObserver {
         title: 'River',
         builder: (context, child) => LinkedImageScope(
           cache: app.linkedImages,
+          memoryOnly: app.matrixConnected && app.matrix.temporary,
           networkAvailable: !app.networkUnavailable,
           child: GravitasNavigation(observer: _history, child: child!),
         ),
@@ -1582,6 +1584,17 @@ class _RiverShellState extends State<RiverShell> {
                   PopupMenuButton<String>(
                     tooltip: 'Group options',
                     onSelected: (v) => action(() async {
+                      if (v == 'media' && mounted && app.matrixConnected) {
+                        final media = app.matrix.media!;
+                        await showDialog<void>(
+                          context: context,
+                          builder: (_) => ConversationMediaSettings(
+                            media: media,
+                            room: g['room_id'] as String,
+                            name: g['name'] as String,
+                          ),
+                        );
+                      }
                       if (v == 'unencrypted') {
                         await changeSendMode(g['id'] as String);
                       }
@@ -1713,6 +1726,11 @@ class _RiverShellState extends State<RiverShell> {
                       }
                     }),
                     itemBuilder: (_) => [
+                      if (app.matrixConnected && g['room_id'] is String)
+                        const PopupMenuItem(
+                          value: 'media',
+                          child: Text('Conversation media'),
+                        ),
                       if (!app.readOnly &&
                           app.matrix.deviceVerified != false &&
                           !app.sendingUnencrypted(g['id'] as String) &&

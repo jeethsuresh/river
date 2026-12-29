@@ -57,13 +57,15 @@ class LinkedImageScope extends InheritedWidget {
     super.key,
     required this.cache,
     this.networkAvailable = true,
+    this.memoryOnly = false,
     required super.child,
   });
   final LinkedImageCache? cache;
-  final bool networkAvailable;
+  final bool networkAvailable, memoryOnly;
   @override
   bool updateShouldNotify(LinkedImageScope oldWidget) =>
       cache != oldWidget.cache ||
+      memoryOnly != oldWidget.memoryOnly ||
       networkAvailable != oldWidget.networkAvailable;
 }
 
@@ -73,9 +75,10 @@ class LinkedMedia extends StatefulWidget {
     required this.url,
     this.sticker = false,
     this.label = 'Image',
+    this.automatic = true,
   });
   final String url, label;
-  final bool sticker;
+  final bool sticker, automatic;
   @override
   State<LinkedMedia> createState() => _LinkedMediaState();
 }
@@ -84,7 +87,7 @@ class _LinkedMediaState extends State<LinkedMedia> {
   bool busy = false;
   Future<Uint8List>? image;
   LinkedImageCache? _cache;
-  bool _online = true;
+  bool _online = true, _requested = false, _memoryOnly = false;
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -92,11 +95,16 @@ class _LinkedMediaState extends State<LinkedMedia> {
         .dependOnInheritedWidgetOfExactType<LinkedImageScope>();
     final cache = scope?.cache;
     final online = scope?.networkAvailable ?? true;
-    if (image == null || cache != _cache || (!_online && online)) {
-      _cache = cache;
-      image =
-          cache?.load(widget.url) ?? LinkedImageCache.loadPublic(widget.url);
+    final memoryOnly = scope?.memoryOnly ?? false;
+    if (cache != _cache || _memoryOnly != memoryOnly) {
+      _memoryOnly = memoryOnly;
+      image = null;
+      _requested = false;
     }
+    if (!_online && online && (widget.automatic || widget.sticker)) {
+      image = null;
+    }
+    _cache = cache;
     _online = online;
   }
 
@@ -104,17 +112,20 @@ class _LinkedMediaState extends State<LinkedMedia> {
   void didUpdateWidget(LinkedMedia oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.url != widget.url) {
-      image =
-          _cache?.load(widget.url) ?? LinkedImageCache.loadPublic(widget.url);
+      image = null;
+      _requested = false;
     }
   }
+
+  void _download() => setState(() {
+    _requested = true;
+    image = null;
+  });
 
   Future<void> save({bool convert = false}) async {
     setState(() => busy = true);
     try {
-      final bytes =
-          await (_cache?.load(widget.url) ??
-              LinkedImageCache.loadPublic(widget.url));
+      final bytes = await image!;
       // Reject HTML error pages and unsupported image data before saving.
       final codec = await ui.instantiateImageCodec(bytes);
       codec.dispose();
@@ -155,6 +166,16 @@ class _LinkedMediaState extends State<LinkedMedia> {
     if (mediaUri(widget.url) == null) {
       return const Text('Unsupported image link');
     }
+    if (image == null && !widget.automatic && !widget.sticker && !_requested) {
+      return TextButton.icon(
+        onPressed: _download,
+        icon: const Icon(Icons.download_outlined),
+        label: const Text('Download image'),
+      );
+    }
+    image ??= _memoryOnly
+        ? downloadMedia(widget.url)
+        : _cache?.load(widget.url) ?? LinkedImageCache.loadPublic(widget.url);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Column(
@@ -173,11 +194,7 @@ class _LinkedMediaState extends State<LinkedMedia> {
                   children: [
                     const Text('Image unavailable. Connect to download it.'),
                     TextButton(
-                      onPressed: () => setState(() {
-                        image =
-                            _cache?.load(widget.url) ??
-                            LinkedImageCache.loadPublic(widget.url);
-                      }),
+                      onPressed: _download,
                       child: const Text('Retry image'),
                     ),
                   ],

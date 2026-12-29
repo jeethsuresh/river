@@ -13,7 +13,8 @@ impl MatrixCore {
         let scope = data["scope"].as_str().context("Missing local scope")?;
         let key = match scope {
             "overview" => "river.ui.v1.overview".to_owned(),
-            "history" | "draft" | "thread" => {
+            "media_preferences" => "river.ui.v1.media_preferences".to_owned(),
+            "history" | "draft" | "thread" | "photo_saved" => {
                 let room_id = matrix_sdk::ruma::RoomId::parse(
                     data["room"].as_str().context("Missing room")?,
                 )?;
@@ -28,7 +29,7 @@ impl MatrixCore {
                         "Room is no longer joined"
                     );
                 }
-                let suffix = if scope == "thread" {
+                let suffix = if matches!(scope, "thread" | "photo_saved") {
                     matrix_sdk::ruma::EventId::parse(
                         data["event"].as_str().context("Missing thread root")?,
                     )?
@@ -156,9 +157,50 @@ mod tests {
             )
             .await?;
         }
+        let preferences = json!({"!cached:offline.invalid":{"since":123,"auto":false}});
+        core.action(
+            json!({"action":"local_write","scope":"media_preferences","value":preferences})
+                .to_string(),
+        )
+        .await?;
+        core.action(json!({"action":"local_write","scope":"photo_saved","room":room,"event":"$photo","value":{}}).to_string()).await?;
+        assert!(core.action(json!({"action":"local_write","scope":"photo_saved","room":left,"event":"$photo","value":{}}).to_string()).await.is_err());
+        use matrix_sdk::media::{
+            MediaFormat, MediaRequestParameters, store::IgnoreMediaRetentionPolicy,
+        };
+        let source = matrix_sdk::ruma::events::room::MediaSource::Plain(
+            "mxc://offline.invalid/photo".into(),
+        );
+        core.client
+            .media_store()
+            .lock()
+            .await?
+            .add_media_content(
+                &MediaRequestParameters {
+                    source,
+                    format: MediaFormat::File,
+                },
+                b"distinct-private-photo-4fce0a".to_vec(),
+                IgnoreMediaRetentionPolicy::No,
+            )
+            .await?;
         core.close(false).await?;
         drop(core);
         let restored = open(path).await.context("Reopen cached SQLite store")?;
+        let saved: Value = serde_json::from_str(&restored.action(json!({"action":"local_read","scope":"photo_saved","room":room,"event":"$photo"}).to_string()).await?)?;
+        assert_eq!(saved["value"], json!({}));
+        let settings: Value = serde_json::from_str(
+            &restored
+                .action(json!({"action":"local_read","scope":"media_preferences"}).to_string())
+                .await?,
+        )?;
+        assert_eq!(settings["value"], preferences);
+        let image =
+            json!({"msgtype":"m.image","body":"photo.png","url":"mxc://offline.invalid/photo"});
+        assert_eq!(
+            restored.download_attachment(image.to_string()).await?,
+            b"distinct-private-photo-4fce0a"
+        );
         let pending: Value = serde_json::from_str(
             &restored
                 .action(
@@ -232,6 +274,7 @@ mod tests {
                 let bytes = std::fs::read(&file).context("Inspect SQLite fixture file")?;
                 for secret in [
                     b"distinct-private-history-9dcac9".as_slice(),
+                    b"distinct-private-photo-4fce0a".as_slice(),
                     b"distinct-private-draft-f25c2b".as_slice(),
                     b"Draft before the first room sync".as_slice(),
                 ] {

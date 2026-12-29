@@ -103,6 +103,11 @@ with (output / 'emulator.log').open('w') as log:
                             package + '.test/androidx.test.runner.AndroidJUnitRunner', timeout=210)
             assert 'OK (6 tests)' in result and 'FAILURES' not in result, result
             print('ANDROID PUSH PASS native alerts, decrypted previews, private lock screen, replay, session binding, unsigned IPC, headless engine handoff', flush=True)
+            photos = device('shell', 'am', 'instrument', '-w', '-r', '-e', 'class',
+                            'cool.gravitas.river.PhotoLibraryTest',
+                            package + '.test/androidx.test.runner.AndroidJUnitRunner', timeout=90)
+            assert 'OK (2 tests)' in photos and 'FAILURES' not in photos, photos
+            print('ANDROID MEDIA PASS photo and video publication, invalid content rejection', flush=True)
             bubbles = device('shell', 'am', 'instrument', '-w', '-r', '-e', 'class',
                              'cool.gravitas.river.ConversationBubblesTest',
                              package + '.test/androidx.test.runner.AndroidJUnitRunner', timeout=180)

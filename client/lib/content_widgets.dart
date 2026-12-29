@@ -147,7 +147,8 @@ class EntryPreview extends StatelessWidget {
 }
 
 class RichBody extends StatelessWidget {
-  const RichBody(this.body, {super.key, this.app});
+  const RichBody(this.body, {super.key, this.app, this.room});
+  final String? room;
   final RiverApi? app;
   final String body;
   List<Object> get blocks {
@@ -203,6 +204,7 @@ class RichBody extends StatelessWidget {
               app: app!,
               content: block,
               sticker: block['sticker'] == true,
+              automatic: app!.automaticImages(room),
               compact: true,
             )
           else if (block is Json)
@@ -241,6 +243,7 @@ class RichBody extends StatelessWidget {
               ? const Text('Unsupported image link')
               : LinkedMedia(
                   url: '$uri',
+                  automatic: app?.automaticImages(room) ?? true,
                   sticker: title == stickerTitle,
                   label: alt ?? 'Image',
                 ),
@@ -720,12 +723,14 @@ class ContentCard extends StatelessWidget {
                   MatrixAttachmentCard(
                     app: app,
                     content: c,
+                    automatic: app.automaticImages(room),
                     sticker: event['type'] == 'm.sticker',
                   )
                 else
                   RichBody(
                     c['body'] as String? ?? '',
                     app: app,
+                    room: room,
                     key: ValueKey('content-body-${event['event_id']}'),
                   ),
                 for (final file
