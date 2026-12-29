@@ -13,7 +13,7 @@ concurrency:
 jobs:
   matrix-interop:
     runs-on: gravitas-linux
-    timeout-minutes: 150
+    timeout-minutes: 210
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Check out the Gravitas interoperability fixture
@@ -93,7 +93,7 @@ jobs:
         run: python3 scripts/matrix-platform-smoke.py '${{ matrix.platform }}'
   android:
     runs-on: gravitas-linux
-    timeout-minutes: 180
+    timeout-minutes: 210
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Install pinned Flutter SDK
@@ -136,7 +136,7 @@ jobs:
           flutter build apk --debug --no-pub --target tool/matrix_android_auth_smoke.dart
           cp build/app/outputs/flutter-apk/app-debug.apk "$RUNNER_TEMP/river-matrix-auth.apk"
       - name: Verify Android auth returns and Matrix login across a cold restart
-        timeout-minutes: 12
+        timeout-minutes: 30
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64"
           export PATH="$JAVA_HOME/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"

@@ -116,6 +116,32 @@ Future<void> main() async {
     final firstSession = await login('A');
     var first = await open(firstSession, 'A');
     await sync(first, firstSession);
+    // The native first-send test signs a device for this fixture account,
+    // then signs out. Exercise recovery from an unverified browser without
+    // the old private identity before testing setup and QR transfer.
+    final initial = jsonDecode(await first.security()) as Json;
+    if (initial['has_identity'] == true) {
+      progress('reset encryption from a new browser');
+      await verify(
+        initial['device_verified'] == false,
+        'A new browser inherited device trust',
+      );
+      final reset = await first.action(
+        payload: jsonEncode({
+          'action': 'reset_devices',
+          'user': firstSession['user_id'],
+          'device': firstSession['device_id'],
+          'password': 'password123',
+        }),
+      );
+      final restored = jsonDecode(await first.security()) as Json;
+      await verify(
+        (jsonDecode(reset) as Json)['recovery_key'] is String &&
+            restored['device_verified'] == true &&
+            restored['backup_enabled'] == true,
+        'Browser reset did not restore trust and enable recovery',
+      );
+    }
     progress('setup encrypted recovery');
     var setup = jsonDecode(await first.setupRecovery()) as Json;
     if (setup['authentication'] is Map) {
