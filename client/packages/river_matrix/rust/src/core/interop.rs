@@ -1164,6 +1164,9 @@ async fn qr_verification_recovers_historical_encrypted_messages() -> Result<()> 
     Box::pin(automatic_room_replacements(&first)).await?;
     Box::pin(restored_member_cache(&first)).await?;
     Box::pin(encrypted_notification_previews(&first)).await?;
+    // Reuse the verified cryptoalice sender. The subsequent browser test
+    // needs to bootstrap cross-signing on deactclient for the first time.
+    Box::pin(device_delivery(&first)).await?;
     first.close(true).await?;
     second.close(true).await?;
     third.close(true).await?;
@@ -1663,12 +1666,6 @@ async fn temporary_device_receives_federated_message(
     Ok(())
 }
 
-#[tokio::test]
-#[ignore = "requires the isolated Gravitas fixture"]
-async fn synced_and_new_devices_recover_missing_messages() -> Result<()> {
-    Box::pin(device_delivery()).await
-}
-
 async fn bootstrap_repair_device(core: &MatrixCore) -> Result<()> {
     let setup: Value = serde_json::from_str(&core.setup_recovery(None).await?)?;
     if let Some(auth) = setup.get("authentication") {
@@ -1686,13 +1683,10 @@ async fn bootstrap_repair_device(core: &MatrixCore) -> Result<()> {
     Ok(())
 }
 
-async fn device_delivery() -> Result<()> {
-    let mut sender = device_as("DELIVERY-SENDER", "deactclient").await?;
+async fn device_delivery(sender: &MatrixCore) -> Result<()> {
     let first = device_as("DELIVERY-FIRST", "deactlater").await?;
     let second = device_as("DELIVERY-SECOND", "deactlater").await?;
-    sender.local_key = Some(zeroize::Zeroizing::new(uuid::Uuid::new_v4().to_string()));
-    step(&[&first, &second, &sender]).await?;
-    Box::pin(bootstrap_repair_device(&sender)).await?;
+    step(&[&first, &second, sender]).await?;
     let mut request = create_room::v3::Request::new();
     request.is_direct = true;
     request.preset = Some(create_room::v3::RoomPreset::PrivateChat);
@@ -1702,9 +1696,9 @@ async fn device_delivery() -> Result<()> {
     }))?];
     let r = sender.client.create_room(request).await?;
     let room = r.room_id();
-    step(&[&sender, &first]).await?;
+    step(&[sender, &first]).await?;
     first.client.join_room_by_id(room).await?;
-    step(&[&first, &second, &sender, &sender]).await?;
+    step(&[&first, &second, sender, sender]).await?;
 
     async fn message(
         from: &MatrixCore,
@@ -1727,14 +1721,14 @@ async fn device_delivery() -> Result<()> {
         Ok(event)
     }
 
-    let baseline = message(&sender, room, "baseline").await?;
+    let baseline = message(sender, room, "baseline").await?;
     for client in [&first, &second] {
         assert_eq!(
             decrypted_event(client, room, &baseline).await?["content"]["body"],
             "baseline"
         );
     }
-    step(&[&sender]).await?;
+    step(&[sender]).await?;
     let (third, store) = Box::pin(notification_device()).await?;
     step(&[&third, &third]).await?;
     Box::pin(bootstrap_repair_device(&third)).await?;
@@ -1760,11 +1754,11 @@ async fn device_delivery() -> Result<()> {
         .response
         .event_id;
     // A second device of the sender also starts between syncs.
-    let other = device_as("DELIVERY-OTHER-SENDER", "deactclient").await?;
+    let other = device("DELIVERY-OTHER-SENDER").await?;
     step(&[&other, &other]).await?;
     // Still no sender sync. No recipient syncs between these two sends.
-    let current = message(&sender, room, "new send").await?;
-    let later = message(&sender, room, "later send").await?;
+    let current = message(sender, room, "new send").await?;
+    let later = message(sender, room, "later send").await?;
     // Exercise the native notification path first, then reopen the same
     // encrypted SQLite store as the foreground app would.
     let ticket = json!({"subject":"notification-recipient","store":store,"generation":"fixture-login",
@@ -1802,10 +1796,10 @@ async fn device_delivery() -> Result<()> {
     // A pending request must survive a restart while the sender is offline.
     third.close(false).await?;
     drop(third);
-    step(&[&sender]).await?;
+    step(&[sender]).await?;
     let config = crate::ios::configuration(store.to_str().unwrap())?.unwrap();
     let third = Box::pin(crate::ios::open(&config)).await?;
-    step(&[&third, &sender, &third]).await?;
+    step(&[&third, sender, &third]).await?;
     let restored = decrypted_event(&third, room, &missed).await?;
     assert_eq!(restored["river_recovered"], true);
     assert_eq!(restored["content"]["body"], "old send");
@@ -1831,7 +1825,7 @@ async fn device_delivery() -> Result<()> {
             .iter()
             .any(|e| e["content"]["body"] == "old send")
     );
-    for core in [other, third, second, first, sender] {
+    for core in [other, third, second, first] {
         core.close(true).await?;
     }
     println!("RIVER MATRIX device-only encrypted repair and redaction PASS");
