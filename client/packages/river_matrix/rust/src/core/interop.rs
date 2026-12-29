@@ -923,6 +923,18 @@ async fn direct_room_permissions(first: &MatrixCore) -> Result<()> {
         .context("New DM missing")?;
     room.request_encryption_state().await?;
     assert!(room.encryption_state().is_encrypted());
+    let blocked = send_text(first, created_id.as_str(), "no signed devices yet").await?;
+    assert_eq!(
+        blocked,
+        json!({"encryption_unavailable":true,"no_verified_recipient":true})
+    );
+    let verified = device_as(
+        &format!("RIVER-DM-VERIFIED-{}", uuid::Uuid::new_v4()),
+        "deactclient",
+    )
+    .await?;
+    step(&[&verified]).await?;
+    Box::pin(bootstrap_peer(&verified, "password123")).await?;
     let sent: Value = serde_json::from_str(
         &first
             .send(
@@ -951,6 +963,7 @@ async fn direct_room_permissions(first: &MatrixCore) -> Result<()> {
             .to_string()
             .contains("new DM stays encrypted")
     );
+    verified.close(true).await?;
     let fresh = device_as(
         &format!("RIVER-PLAIN-{}", uuid::Uuid::new_v4()),
         "deactclient",
