@@ -86,6 +86,8 @@ docker run --name "$name-client" --network "$name" --security-opt label=disable 
   --tmpfs /tmp:rw,size=1024m \
   -v "$fixtures/ca.pem:/fixtures/ca.pem:ro" "${client_args[@]}"
 if [[ -n ${4:-} ]]; then
+  # Chromium creates its disposable profile and IndexedDB store under /tmp.
   docker run --name "$name-browser" --network "$name" --security-opt label=disable \
+    --tmpfs /tmp:rw,size=1024m \
     -v "$fixtures/peer.pem:/fixtures/peer.pem:ro" "$4"
 fi
