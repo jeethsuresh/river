@@ -48,7 +48,10 @@ openssl x509 -req -in "$fixtures/peer.csr" -CA "$fixtures/ca.pem" -CAkey "$fixtu
 rm "$fixtures/ca.key"
 chmod 600 "$fixtures/peer.key"
 docker network create --internal "$name" >/dev/null
+# Each peer has a disposable database. Keep migrations and fixture writes
+# off the build disk shared by the two concurrent federation tests.
 docker run -d --name "$name-pg" --network "$name" --network-alias postgres \
+  --tmpfs /var/lib/postgresql/data:rw,size=512m \
   -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=matrix_interop_native \
   postgres@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea >/dev/null
 for attempt in $(seq 1 60); do
@@ -72,13 +75,18 @@ docker run -d --name "$name-native" --network "$name" --network-alias native.tes
   -e POSTGRES_HOST=postgres -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres \
   -e WALLABY_SKIP=1 -e INTEROP_HOLD=1 -e INTEROP_SERVE_ONLY=1 -e INTEROP_AUTO_VERSIONS="$automatic_versions" \
   --entrypoint mix "$server_image" run --no-start integration/matrix/native.exs >/dev/null
-for attempt in $(seq 1 90); do
-  if docker logs "$name-native" 2>&1 | grep -q 'INTEROP CRYPTO SERVER READY'; then break; fi
-  if [[ $(docker inspect -f '{{.State.Running}}' "$name-native") != true ]] || (( attempt == 90 )); then
-    docker logs --tail 40 "$name-native"; exit 1
+# A cold Gravitas process loads the application and migrates its database
+# before emitting the ready marker. Keep the client checks independent of
+# startup time, and fail immediately if the server exits.
+started=$SECONDS
+until docker logs "$name-native" 2>&1 | grep -q 'INTEROP CRYPTO SERVER READY'; do
+  if [[ $(docker inspect -f '{{.State.Running}}' "$name-native") != true ]] || (( SECONDS - started >= 600 )); then
+    echo "Gravitas ($reference_mode) failed to start after $((SECONDS - started))s" >&2
+    exit 1
   fi
   sleep 1
 done
+echo "Gravitas ($reference_mode) ready after $((SECONDS - started))s"
 docker run --name "$name-client" --network "$name" --security-opt label=disable \
   -v "$fixtures/ca.pem:/fixtures/ca.pem:ro" "${client_args[@]}"
 if [[ -n ${4:-} ]]; then
