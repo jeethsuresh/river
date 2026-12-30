@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "version": "0.18.0",
-  "versionCode": 55,
+  "version": "0.20.0",
+  "versionCode": 57,
   "changes": [
-    "River checks for newly signed-in devices before sending encrypted messages and files.",
+    "Verified devices can pick up new encrypted messages sent while they were offline, including before the sender’s next sync.",
     "Chats and threads hide messages this device cannot open. Messages appear in their original position when recovered.",
     "Choose Request missing messages in the conversation menu to ask senders for encrypted copies. Recovery needs an approved device with access to the original."
   ]

@@ -23,27 +23,23 @@ async fn device(name: &str) -> Result<MatrixCore> {
 }
 
 async fn device_as(name: &str, user: &str) -> Result<MatrixCore> {
-    device_as_with(name, user, |builder| builder).await
-}
-
-async fn device_as_with(
-    name: &str,
-    user: &str,
-    customize: impl FnOnce(ClientBuilder) -> ClientBuilder,
-) -> Result<MatrixCore> {
     let homeserver = std::env::var("MATRIX_TEST_HOMESERVER")?;
     anyhow::ensure!(
         homeserver == "https://native.test:8448",
         "Only the isolated fixture is allowed"
     );
-    let client = fixture_client(&homeserver, customize).await?;
+    let client = fixture_client(&homeserver, |builder| builder).await?;
     client
         .matrix_auth()
         .login_username(user, "password123")
         .device_id(name)
         .send()
         .await?;
-    fixture_core(client)
+    let core = fixture_core(client)?;
+    if user == "deactlater" {
+        verify_fixture_peer(&core).await?;
+    }
+    Ok(core)
 }
 
 async fn fixture_client(
@@ -70,13 +66,8 @@ async fn fixture_client_at(
     let default_store =
         std::env::temp_dir().join(format!("river-matrix-test-{}", uuid::Uuid::new_v4()));
     let store = store.unwrap_or(&default_store);
-    Ok(customize(Client::builder())
+    Ok(customize(MatrixCore::client_builder())
         .homeserver_url(homeserver)
-        .with_encryption_settings(matrix_sdk::encryption::EncryptionSettings {
-            backup_download_strategy:
-                matrix_sdk::encryption::BackupDownloadStrategy::AfterDecryptionFailure,
-            ..Default::default()
-        })
         .respect_login_well_known(false)
         .add_root_certificates(vec![matrix_sdk::reqwest::Certificate::from_pem(&ca)?])
         .sqlite_store(&store, Some("isolated-test-store-passphrase-long-enough"))
@@ -89,11 +80,11 @@ fn fixture_core(client: Client) -> Result<MatrixCore> {
         .user_id()
         .context("Test login did not establish a session")?
         .to_owned();
-    Ok(MatrixCore::from_client(
-        client,
-        user,
-        uuid::Uuid::new_v4().to_string(),
-    ))
+    let mut core = MatrixCore::from_client(client, user, uuid::Uuid::new_v4().to_string());
+    core.local_key = Some(zeroize::Zeroizing::new(
+        "isolated-test-store-passphrase-long-enough".to_owned(),
+    ));
+    Ok(core)
 }
 
 async fn synapse_device() -> Result<MatrixCore> {
@@ -103,8 +94,44 @@ async fn synapse_device() -> Result<MatrixCore> {
     request.password = Some("isolated-test-device".into());
     request.auth = Some(uiaa::AuthData::Dummy(uiaa::Dummy::new()));
     client.matrix_auth().register(request).await?;
-    fixture_core(client)
+    let core = fixture_core(client)?;
+    step(&[&core]).await?;
+    bootstrap_peer(&core, "isolated-test-device").await?;
+    Ok(core)
 }
+
+// The disposable Gravitas fixture uses one peer across multiple test devices.
+// Restore its real cross-signing identity instead of relaxing the send policy.
+async fn verify_fixture_peer(core: &MatrixCore) -> Result<()> {
+    static RECOVERY: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
+    step(&[core]).await?;
+    if let Some(key) = RECOVERY.get() {
+        core.recover(key.clone()).await?;
+    } else {
+        bootstrap_peer(core, "password123").await?;
+        RECOVERY.set(core.client.encryption().recovery().enable().await?)?;
+    }
+    let state: Value = serde_json::from_str(&core.security().await?)?;
+    assert_eq!(state["device_verified"], true);
+    Ok(())
+}
+
+async fn bootstrap_peer(core: &MatrixCore, password: &str) -> Result<()> {
+    let encryption = core.client.encryption();
+    if let Err(error) = encryption.bootstrap_cross_signing(None).await {
+        let Some(challenge) = error.as_uiaa_response() else {
+            return Err(error.into());
+        };
+        let auth = serde_json::from_value(json!({
+            "type":"m.login.password", "session":challenge.session,
+            "identifier":{"type":"m.id.user", "user":core.own_user}, "password":password
+        }))?;
+        encryption.bootstrap_cross_signing(Some(auth)).await?;
+    }
+    step(&[core]).await?;
+    Ok(())
+}
+
 async fn step(clients: &[&MatrixCore]) -> Result<()> {
     for core in clients {
         core.sync()
@@ -896,6 +923,18 @@ async fn direct_room_permissions(first: &MatrixCore) -> Result<()> {
         .context("New DM missing")?;
     room.request_encryption_state().await?;
     assert!(room.encryption_state().is_encrypted());
+    let blocked = send_text(first, created_id.as_str(), "no signed devices yet").await?;
+    assert_eq!(
+        blocked,
+        json!({"encryption_unavailable":true,"no_verified_recipient":true})
+    );
+    let verified = device_as(
+        &format!("RIVER-DM-VERIFIED-{}", uuid::Uuid::new_v4()),
+        "deactclient",
+    )
+    .await?;
+    step(&[&verified]).await?;
+    Box::pin(bootstrap_peer(&verified, "password123")).await?;
     let sent: Value = serde_json::from_str(
         &first
             .send(
@@ -924,14 +963,10 @@ async fn direct_room_permissions(first: &MatrixCore) -> Result<()> {
             .to_string()
             .contains("new DM stays encrypted")
     );
-    let fresh = device_as_with(
+    verified.close(true).await?;
+    let fresh = device_as(
         &format!("RIVER-PLAIN-{}", uuid::Uuid::new_v4()),
         "deactclient",
-        |builder| {
-            builder.with_room_key_recipient_strategy(
-                matrix_sdk_crypto::CollectStrategy::IdentityBasedStrategy,
-            )
-        },
     )
     .await?;
     let result: Value = serde_json::from_str(
@@ -1057,6 +1092,7 @@ async fn notification_device() -> Result<(MatrixCore, std::path::PathBuf)> {
         .send()
         .await?;
     let peer = fixture_core(client)?;
+    verify_fixture_peer(&peer).await?;
     let config = json!({"enabled":true,"subject":"notification-recipient","generation":"fixture-login",
         "store":store,"store_key":"isolated-test-store-passphrase-long-enough",
         "homeserver":"https://native.test:8448","user_id":peer.own_user,
@@ -1164,12 +1200,11 @@ async fn qr_verification_recovers_historical_encrypted_messages() -> Result<()> 
     Box::pin(automatic_room_replacements(&first)).await?;
     Box::pin(restored_member_cache(&first)).await?;
     Box::pin(encrypted_notification_previews(&first)).await?;
-    // Reuse the verified cryptoalice sender. The subsequent browser test
-    // needs to bootstrap cross-signing on deactclient for the first time.
-    Box::pin(device_delivery(&first)).await?;
+    Box::pin(device_delivery(&first, &second)).await?;
+    Box::pin(reset_and_review(&first, &second, &third)).await?;
     first.close(true).await?;
-    second.close(true).await?;
-    third.close(true).await?;
+    second.close(false).await?;
+    third.close(false).await?;
     Ok(())
 }
 
@@ -1181,7 +1216,11 @@ async fn verify_recover_and_federate() -> Result<(MatrixCore, MatrixCore, Matrix
     let passphrase = "isolated-test-store-passphrase-long-enough".to_owned();
     let client = fixture_client_at(
         &homeserver,
-        |builder| builder,
+        // Seed a pre-upgrade store with a session shared with an unsigned
+        // device. MatrixCore::open below must rotate it on the next send.
+        |builder| {
+            builder.with_room_key_recipient_strategy(matrix_sdk_crypto::CollectStrategy::AllDevices)
+        },
         Some(std::path::Path::new(&store)),
     )
     .await?;
@@ -1229,6 +1268,13 @@ async fn verify_recover_and_federate() -> Result<(MatrixCore, MatrixCore, Matrix
             .iter()
             .any(|r| r["room_id"] == room_id && r["encrypted"] == true)
     );
+    let unsigned = device(&format!("RIVER-UNSIGNED-{prefix}")).await?;
+    step(&[&unsigned, &first]).await?;
+    first
+        .client
+        .encryption()
+        .request_user_identity(&first.own_user)
+        .await?;
     let event: Value = serde_json::from_str(
         &first
             .send(
@@ -1262,6 +1308,7 @@ async fn verify_recover_and_federate() -> Result<(MatrixCore, MatrixCore, Matrix
         first.client.encryption().backups().wait_for_steady_state(),
     )
     .await??;
+    decrypted_event(&unsigned, room.room_id(), &event_id).await?;
     // Reopen the pre-onboarding SQLite store and Matrix login with the current
     // client before reusing its existing device identity to approve a peer.
     let user = first.own_user.to_string();
@@ -1277,6 +1324,23 @@ async fn verify_recover_and_federate() -> Result<(MatrixCore, MatrixCore, Matrix
         event["event_id"] == event_id.as_str()
             && event["content"]["body"] == "history before the second device"
     }));
+    let rotated = send_text(&first, &room_id, "after the policy upgrade").await?;
+    let after = EventId::parse(rotated["event_id"].as_str().context("post-upgrade event")?)?;
+    let wire = first
+        .client
+        .send(get_room_event::v3::Request::new(
+            RoomId::parse(&room_id)?,
+            after.clone(),
+        ))
+        .await?;
+    let rotated_wire: Value = serde_json::from_str(wire.event.json().get())?;
+    assert_eq!(rotated_wire["type"], "m.room.encrypted");
+    assert_ne!(
+        rotated_wire["content"]["session_id"],
+        raw["content"]["session_id"]
+    );
+    assert_locked(&unsigned, &room_id, &after).await?;
+    unsigned.close(true).await?;
     let second = device(&format!("RIVER-B-{prefix}")).await?;
     step(&[&first, &second]).await?;
     let request: Value = serde_json::from_str(
@@ -1666,24 +1730,156 @@ async fn temporary_device_receives_federated_message(
     Ok(())
 }
 
-async fn bootstrap_repair_device(core: &MatrixCore) -> Result<()> {
-    let setup: Value = serde_json::from_str(&core.setup_recovery(None).await?)?;
-    if let Some(auth) = setup.get("authentication") {
-        core.setup_recovery(Some(
-            json!({
-                "type": "m.login.password", "session": auth["session"],
-                "identifier": {"type":"m.id.user","user":core.own_user},
-                "password":"password123"
-            })
-            .to_string(),
-        ))
+async fn send_text(sender: &MatrixCore, room: &str, body: &str) -> Result<Value> {
+    let result = sender
+        .send(
+            room.into(),
+            "m.room.message".into(),
+            json!({"msgtype":"m.text","body":body}).to_string(),
+            uuid::Uuid::new_v4().to_string(),
+        )
         .await?;
+    Ok(serde_json::from_str(&result)?)
+}
+
+async fn assert_locked(device: &MatrixCore, room: &str, event: &EventId) -> Result<()> {
+    for _ in 0..3 {
+        step(&[device]).await?;
     }
-    core.sync().await?;
+    let history: Value = serde_json::from_str(&device.history(room.into(), None).await?)?;
+    let locked = history["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["event_id"] == event.as_str())
+        .context("The unsigned device should see the ciphertext")?;
+    assert_eq!(locked["type"], "m.room.encrypted");
+    assert!(locked["content"]["body"].is_null());
     Ok(())
 }
 
-async fn device_delivery(sender: &MatrixCore) -> Result<()> {
+async fn reset_and_review(
+    current: &MatrixCore,
+    second: &MatrixCore,
+    third: &MatrixCore,
+) -> Result<()> {
+    let peer = device_as("RESET-SENDER", "deactlater").await?;
+    let unsigned = device("RESET-UNSIGNED").await?;
+    let mut rooms = Vec::new();
+    for _ in 0..2 {
+        let mut request = create_room::v3::Request::new();
+        request.invite = vec![current.own_user.clone()];
+        request.initial_state.push(serde_json::from_value(json!({
+            "type":"m.room.encryption", "state_key":"",
+            "content":{"algorithm":"m.megolm.v1.aes-sha2"}
+        }))?);
+        let room = peer.client.create_room(request).await?;
+        let id = room.room_id();
+        step(&[&peer, current]).await?;
+        current.client.join_room_by_id(id).await?;
+        step(&[current, second, third, &unsigned, &peer]).await?;
+        let sent = send_text(&peer, id.as_str(), "verified only").await?;
+        let event = EventId::parse(
+            sent["event_id"]
+                .as_str()
+                .context("missing protected event")?,
+        )?;
+        decrypted_event(current, id, &event).await?;
+        decrypted_event(second, id, &event).await?;
+        assert_locked(&unsigned, id.as_str(), &event).await?;
+        rooms.push(id.to_owned());
+    }
+    let reset = |password: &str| {
+        json!({"action":"reset_devices","user":current.own_user,
+        "device":current.client.device_id(),"password":password})
+        .to_string()
+    };
+    let before = current.client.devices().await?.devices.len();
+    assert!(before >= 4);
+    assert!(current.action(reset("incorrect")).await.is_err());
+    assert_eq!(current.client.devices().await?.devices.len(), before);
+    assert!(second.client.devices().await.is_ok());
+    let old: Value = serde_json::from_str(&current.setup_recovery(None).await?)?;
+    let result: Value = serde_json::from_str(&current.action(reset("password123")).await?)?;
+    let new_key = result["recovery_key"]
+        .as_str()
+        .context("missing replacement recovery")?;
+    assert!(old["recovery_key"] != new_key);
+    let devices = current.client.devices().await?.devices;
+    assert_eq!(devices.len(), 1);
+    assert_eq!(
+        Some(devices[0].device_id.as_ref()),
+        current.client.device_id()
+    );
+    for revoked in [second, third, &unsigned] {
+        assert!(revoked.client.devices().await.is_err());
+    }
+    unsigned.close(false).await?;
+    let status: Value = serde_json::from_str(&current.security().await?)?;
+    assert_eq!(status["device_verified"], true);
+    assert_eq!(status["backup_enabled"], true);
+    for id in rooms {
+        let room = peer.room(id.as_str())?;
+        assert!(
+            peer.recovery_peer_key(&room, &current.own_user)
+                .await
+                .is_err()
+        );
+        let warning = send_text(&peer, id.as_str(), "requires approval").await?;
+        assert!(warning["event_id"].is_null());
+        assert!(warning["identity_changes"][current.own_user.as_str()].is_string());
+        let again: Value = serde_json::from_str(
+            &peer
+                .send_attachment(
+                    id.to_string(),
+                    "check.txt".into(),
+                    "text/plain".into(),
+                    vec![42],
+                    uuid::Uuid::new_v4().to_string(),
+                )
+                .await?,
+        )?;
+        assert_eq!(again, warning);
+        let mut accept = json!({"action":"acknowledge_identities","room":id,"identity_changes":warning["identity_changes"]});
+        accept["identity_changes"][current.own_user.as_str()] = json!("stale");
+        assert!(peer.action(accept.to_string()).await.is_err());
+        accept["identity_changes"] = warning["identity_changes"].clone();
+        peer.action(accept.to_string()).await?;
+        assert!(
+            peer.recovery_peer_key(&room, &current.own_user)
+                .await
+                .is_ok()
+        );
+        for body in ["approved", "no duplicate warning"] {
+            let sent = send_text(&peer, id.as_str(), body).await?;
+            let event = EventId::parse(
+                sent["event_id"]
+                    .as_str()
+                    .context("missing approved event")?,
+            )?;
+            let received = decrypted_event(current, &id, &event).await?;
+            assert_eq!(received["content"]["body"], body);
+        }
+    }
+    let replacement = device("RESET-RESTORED").await?;
+    step(&[&replacement]).await?;
+    assert!(
+        replacement
+            .recover(old["recovery_key"].as_str().unwrap().to_owned())
+            .await
+            .is_err()
+    );
+    let recovered: Value = serde_json::from_str(&replacement.recover(new_key.to_owned()).await?)?;
+    assert_eq!(recovered["device_verified"], true);
+    replacement.close(true).await?;
+    peer.close(true).await?;
+    println!(
+        "RIVER MATRIX signed-only delivery, recovery rotation, device revocation and per-room review PASS"
+    );
+    Ok(())
+}
+
+async fn device_delivery(sender: &MatrixCore, other: &MatrixCore) -> Result<()> {
     let first = device_as("DELIVERY-FIRST", "deactlater").await?;
     let second = device_as("DELIVERY-SECOND", "deactlater").await?;
     step(&[&first, &second, sender]).await?;
@@ -1729,9 +1925,13 @@ async fn device_delivery(sender: &MatrixCore) -> Result<()> {
         );
     }
     step(&[sender]).await?;
+    // Start a new session before the missed event. The earlier backup
+    // cannot provide this key, and the other recipient devices stay offline
+    // until the requesting device has recovered its own copy.
+    r.discard_room_key().await?;
+    let missed = message(sender, room, "old send").await?;
     let (third, store) = Box::pin(notification_device()).await?;
     step(&[&third, &third]).await?;
-    Box::pin(bootstrap_repair_device(&third)).await?;
     assert_eq!(third.room(room.as_str())?.state(), RoomState::Joined);
     assert!(
         sender
@@ -1744,18 +1944,6 @@ async fn device_delivery(sender: &MatrixCore) -> Result<()> {
     // The iOS app is closed with its device registered.
     third.close(false).await?;
     drop(third);
-    // Old send path: third is registered, but the sender has not polled.
-    let missed = r
-        .send_raw(
-            "m.room.message",
-            json!({"msgtype":"m.text","body":"old send"}),
-        )
-        .await?
-        .response
-        .event_id;
-    // A second device of the sender also starts between syncs.
-    let other = device("DELIVERY-OTHER-SENDER").await?;
-    step(&[&other, &other]).await?;
     // Still no sender sync. No recipient syncs between these two sends.
     let current = message(sender, room, "new send").await?;
     let later = message(sender, room, "later send").await?;
@@ -1771,7 +1959,7 @@ async fn device_delivery(sender: &MatrixCore) -> Result<()> {
         serde_json::from_str(&third.notification(room.as_str(), missed.as_str()).await?)?;
     assert!(hidden.get("body").is_none());
     println!("RIVER MATRIX offline iOS store and notification sync PASS");
-    for client in [&first, &second, &third, &other] {
+    for client in [&third, other] {
         for (event, body) in [(&later, "later send"), (&current, "new send")] {
             assert_eq!(
                 decrypted_event(client, room, event).await?["content"]["body"],
@@ -1815,6 +2003,19 @@ async fn device_delivery(sender: &MatrixCore) -> Result<()> {
             .count(),
         1
     );
+    // The two older receiving devices missed all three sends.
+    for client in [&first, &second] {
+        for (event, body) in [
+            (&missed, "old send"),
+            (&current, "new send"),
+            (&later, "later send"),
+        ] {
+            assert_eq!(
+                decrypted_event(client, room, event).await?["content"]["body"],
+                body
+            );
+        }
+    }
     r.redact(&missed, None, None).await?;
     step(&[&third]).await?;
     let page: Value = serde_json::from_str(&third.history(room.to_string(), None).await?)?;
@@ -1825,7 +2026,7 @@ async fn device_delivery(sender: &MatrixCore) -> Result<()> {
             .iter()
             .any(|e| e["content"]["body"] == "old send")
     );
-    for core in [other, third, second, first] {
+    for core in [third, second, first] {
         core.close(true).await?;
     }
     println!("RIVER MATRIX device-only encrypted repair and redaction PASS");

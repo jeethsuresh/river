@@ -113,7 +113,12 @@ jobs:
           version: v0.16.0
       - name: Enable the compiler cache
         if: steps.rust-cache.outcome == 'success'
-        run: printf '%s\n' 'RUSTC_WRAPPER=sccache' 'CARGO_INCREMENTAL=0' >> "$GITHUB_ENV"
+        run: |
+          # Cold Gradle builds can outlive the cache daemon. Give its next
+          # startup time to load on shared storage before Cargo probes rustc.
+          echo 'server_startup_timeout_ms = 120000' > "$RUNNER_TEMP/river-sccache.toml"
+          echo "SCCACHE_CONF=$RUNNER_TEMP/river-sccache.toml" >> "$GITHUB_ENV"
+          printf '%s\n' 'RUSTC_WRAPPER=sccache' 'CARGO_INCREMENTAL=0' >> "$GITHUB_ENV"
       - name: Prepare isolated Android HTTPS authentication fixture
         run: python3 scripts/android_matrix_fixture.py
       - name: Build shared Android client

@@ -53,9 +53,9 @@ Future<void> main(List<String> args) async {
           diagnostics.add(line);
           if (diagnostics.length > 20) diagnostics.removeAt(0);
         });
-    // The interop container starts a cold browser after two server builds.
+    // Both browser jobs launch a cold Chromium instance on shared runners.
     // Keep the debugger startup budget separate from the test deadlines.
-    final startupTimeout = Duration(seconds: smoke ? 60 : 180);
+    const startupTimeout = Duration(seconds: 180);
     final startup = Stopwatch()..start();
     final endpoint = Uri.parse('http://127.0.0.1:18793/json/list');
     final http = HttpClient()..connectionTimeout = const Duration(seconds: 2);

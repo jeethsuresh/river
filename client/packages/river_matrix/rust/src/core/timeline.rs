@@ -156,7 +156,7 @@ impl MatrixCore {
         Ok(())
     }
 
-    pub(crate) async fn edit(&self, data: &Value) -> Result<()> {
+    pub(crate) async fn edit(&self, data: &Value) -> Result<String> {
         let room_id = data["room"].as_str().context("Missing room")?;
         let room = self.room(room_id)?;
         let event = EventId::parse(data["event"].as_str().context("Missing event")?)?;
@@ -195,7 +195,6 @@ impl MatrixCore {
                 .context("Missing transaction")?
                 .to_owned(),
         )
-        .await?;
-        Ok(())
+        .await
     }
 }

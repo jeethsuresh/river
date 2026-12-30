@@ -1,11 +1,10 @@
-//! Fetch recent device keys before sending and recover individual missed messages.
+//! Recover individual missed messages between owner-signed Matrix devices.
 //! Requests and replies use SDK Olm to-device events. Neither is a room event
 //! or an export of the Megolm session, which could unlock unrelated history.
 use super::connection::{MatrixCore, sdk_error};
 use anyhow::{Context, Result, ensure};
-use futures_util::{StreamExt, TryStreamExt, stream};
 use matrix_sdk::{
-    Client, Room, RoomMemberships, RoomState,
+    Client, Room, RoomState,
     deserialized_responses::{AlgorithmInfo, EncryptionInfo},
     event_handler::RawEvent,
     ruma::{
@@ -36,6 +35,10 @@ struct Reference {
     event: OwnedEventId,
     session: String,
     request: String,
+    // Public cross-signing keys bind both sides of an outstanding request.
+    // Signing in on another device keeps the identity. Resetting it does not.
+    author_identity: String,
+    requester_identity: String,
 }
 
 impl Reference {
@@ -157,37 +160,6 @@ fn joined_event(event: &Value, user: &UserId) -> Option<String> {
 }
 
 impl MatrixCore {
-    pub(super) async fn refresh_recipients(&self, room: &Room) -> Result<()> {
-        if !room.encryption_state().is_encrypted() {
-            return Ok(());
-        }
-        // SDK sends normally only query unknown or dirty users. A user can
-        // register another device between two /sync responses while the old
-        // device list still looks clean. Update the SDK store, including our
-        // own other devices, before letting it distribute the room key.
-        let members = room
-            .members(RoomMemberships::ACTIVE)
-            .await
-            .map_err(sdk_error)?;
-        let users = members
-            .iter()
-            .map(|m| m.user_id().to_owned())
-            .collect::<Vec<_>>();
-        stream::iter(users)
-            .map(|user| async move {
-                self.client
-                    .encryption()
-                    .request_user_identity(&user)
-                    .await
-                    .map_err(sdk_error)?;
-                Ok::<_, anyhow::Error>(())
-            })
-            .buffer_unordered(8)
-            .try_collect::<Vec<_>>()
-            .await?;
-        self.active()
-    }
-
     async fn send_private(
         &self,
         user: &UserId,
@@ -214,23 +186,49 @@ impl MatrixCore {
         Ok(())
     }
 
-    async fn require_verified_device(&self) -> Result<()> {
+    async fn local_recovery_identity(&self) -> Result<String> {
         self.active()?;
-        let device = self
-            .client
-            .encryption()
-            .get_own_device()
+        let encryption = self.client.encryption();
+        let identity = encryption
+            .request_user_identity(&self.own_user)
             .await
-            .map_err(sdk_error)?;
+            .map_err(sdk_error)?
+            .context("Missing local identity")?;
+        let device = encryption.get_own_device().await.map_err(sdk_error)?;
         ensure!(
-            device.is_some_and(|d| d.is_verified() && !d.is_deleted() && !d.is_blacklisted()),
+            device.is_some_and(|d| d.is_verified()
+                && d.is_cross_signed_by_owner()
+                && !d.is_deleted()
+                && !d.is_blacklisted()),
             "Verify this device before recovering messages"
         );
-        Ok(())
+        ensure!(
+            !identity.has_verification_violation(),
+            "Local identity changed"
+        );
+        Ok(identity
+            .master_key()
+            .get_first_key()
+            .context("Missing local master key")?
+            .to_base64())
+    }
+
+    async fn recovery_identities(
+        &self,
+        room: &Room,
+        peer: &OwnedUserId,
+    ) -> Result<(String, String)> {
+        let own = self.local_recovery_identity().await?;
+        let other = if peer == &self.own_user {
+            own.clone()
+        } else {
+            self.recovery_peer_key(room, peer).await?
+        };
+        Ok((own, other))
     }
 
     pub(super) async fn request_messages(&self, data: &Value) -> Result<String> {
-        self.require_verified_device().await?;
+        self.active()?;
         let events = data["events"].as_array().context("Missing event IDs")?;
         ensure!(
             !events.is_empty() && events.len() <= BATCH,
@@ -249,6 +247,7 @@ impl MatrixCore {
     }
 
     async fn request_one(&self, item: &Value) -> Result<bool> {
+        let _gate = self.crypto_access()?;
         let room = self.writable_room(item["room"].as_str().context("Missing room")?)?;
         ensure!(
             room.encryption_state().is_encrypted(),
@@ -266,7 +265,11 @@ impl MatrixCore {
             "No missing message"
         );
         let sender = UserId::parse(raw["sender"].as_str().context("Missing sender")?)?;
+        let (requester_identity, author_identity) =
+            self.recovery_identities(&room, &sender).await?;
         let mut reference = Reference {
+            requester_identity,
+            author_identity,
             room: room.room_id().to_owned(),
             event,
             session: raw["content"]["session_id"]
@@ -277,14 +280,6 @@ impl MatrixCore {
         };
         let key = reference.key();
         let encryption = self.client.encryption();
-        let identity = encryption
-            .request_user_identity(&sender)
-            .await
-            .map_err(sdk_error)?;
-        ensure!(
-            !identity.is_some_and(|i| i.has_verification_violation()),
-            "Sender identity changed"
-        );
         let devices = encryption
             .get_user_devices(&sender)
             .await
@@ -294,7 +289,7 @@ impl MatrixCore {
             .filter(|d| {
                 !d.is_deleted()
                     && !d.is_blacklisted()
-                    && (d.is_verified() || d.is_cross_signed_by_owner())
+                    && d.is_cross_signed_by_owner()
                     && !(sender == self.own_user && Some(d.device_id()) == self.client.device_id())
             })
             .map(|d| DeviceIdOrAllDevices::DeviceId(d.device_id().to_owned()))
@@ -308,19 +303,21 @@ impl MatrixCore {
             }
             // The original device may be offline. Retrying must not invalidate
             // a legitimate reply still waiting in its to-device queue.
-            if let Some(id) = old["reference"]["request"].as_str() {
+            let same_parties = old["reference"]["author_identity"] == reference.author_identity
+                && old["reference"]["requester_identity"] == reference.requester_identity;
+            if same_parties && let Some(id) = old["reference"]["request"].as_str() {
                 reference.request = id.to_owned();
                 ensure!(
                     matches_request(&old, &reference, &sender),
                     "Original changed"
                 );
             }
-            if old.is_null() {
-                self.protected_record(&key, Some(&json!({"reference":reference, "sender":sender})))
-                    .await?;
-            }
             if !self.repairs.allow(key.clone()).await? {
                 return Ok(false);
+            }
+            if !same_parties {
+                self.protected_record(&key, Some(&json!({"reference":reference, "sender":sender})))
+                    .await?;
             }
         }
         if let Err(error) = self
@@ -362,7 +359,7 @@ impl MatrixCore {
             reference,
             copy,
         } = incoming;
-        self.require_verified_device().await?;
+        let _gate = self.crypto_access()?;
         let room = self.writable_room(reference.room.as_str())?;
         ensure!(room.encryption_state().is_encrypted(), "Not encrypted");
         let key = reference.key();
@@ -381,13 +378,15 @@ impl MatrixCore {
             );
         }
         let encryption = self.client.encryption();
-        let identity = encryption
-            .request_user_identity(&sender)
-            .await
-            .map_err(sdk_error)?;
+        let (own, other) = self.recovery_identities(&room, &sender).await?;
+        let (requester, author) = if copy.is_some() {
+            (own, other)
+        } else {
+            (other, own)
+        };
         ensure!(
-            !identity.is_some_and(|i| i.has_verification_violation()),
-            "Identity changed"
+            reference.requester_identity == requester && reference.author_identity == author,
+            "Identity changed since the request"
         );
         let peer = encryption
             .get_device(&sender, &device)
@@ -400,7 +399,7 @@ impl MatrixCore {
                 && peer
                     .curve25519_key()
                     .is_some_and(|k| k.to_base64() == curve_key)
-                && (peer.is_verified() || peer.is_cross_signed_by_owner()),
+                && peer.is_cross_signed_by_owner(),
             "Unapproved device"
         );
 
@@ -541,7 +540,8 @@ mod tests {
         let user = user_id!("@alice:example.org");
         let room = "!chat:example.org";
         let reference: Reference = serde_json::from_value(json!({
-            "room":room, "event":"$a", "session":"session", "request":uuid::Uuid::new_v4().to_string()
+            "room":room, "event":"$a", "session":"session", "request":uuid::Uuid::new_v4().to_string(),
+            "author_identity":"author", "requester_identity":"requester"
         })).unwrap();
         let mut record = json!({"sender":user,"reference":reference});
         assert!(matches_request(&record, &reference, user));
@@ -553,6 +553,11 @@ mod tests {
         let mut different = reference.clone();
         different.request = uuid::Uuid::new_v4().to_string();
         assert!(!matches_request(&record, &different, user));
+        for field in ["requester_identity", "author_identity"] {
+            let mut changed = record.clone();
+            changed["reference"][field] = json!("replaced");
+            assert!(!matches_request(&changed, &reference, user));
+        }
         let event = json!({"sender":user, "event_id":"$a", "type":"m.room.encrypted", "content":{"session_id":"session"}});
         assert!(restore(&record, room, &event).is_none());
         record["copy"] = json!({"type":"m.room.message","content":{"body":"recovered"}});
