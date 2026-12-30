@@ -63,7 +63,7 @@ impl MatrixCore {
         &self,
         room: &Room,
         user: OwnedUserId,
-    ) -> Result<(bool, Option<(OwnedUserId, String)>)> {
+    ) -> Result<(Option<String>, Option<(OwnedUserId, String)>)> {
         let encryption = self.client.encryption();
         // The device list in a restored store or a pending sync can predate
         // a reset. Refresh before checking the identity, not after sending.
@@ -72,7 +72,7 @@ impl MatrixCore {
             .await
             .map_err(sdk_error)?
         else {
-            return Ok((false, None));
+            return Ok((None, None));
         };
         let devices = encryption
             .get_user_devices(&user)
@@ -103,9 +103,26 @@ impl MatrixCore {
             "Encryption keys changed. Check the conversation and try again."
         );
         Ok((
-            eligible,
+            eligible.then(|| key.clone()),
             other.identity_needs_user_approval().then_some((user, key)),
         ))
+    }
+
+    // Recovery addresses one specific member. Apply the same per-room
+    // approval policy without prompting or accepting an identity change.
+    pub(super) async fn recovery_peer_key(
+        &self,
+        room: &Room,
+        user: &OwnedUserId,
+    ) -> Result<String> {
+        let (eligible, changed) = self.recipient(room, user.clone()).await?;
+        if let Some((_, key)) = changed {
+            ensure!(
+                self.reviewed(room).await?.get(user) == Some(&key),
+                "Review the new identity in this conversation first"
+            );
+        }
+        eligible.context("No signed recipient device")
     }
 
     pub(super) async fn review_recipients(&self, room: &Room) -> Result<Option<String>> {
@@ -135,7 +152,7 @@ impl MatrixCore {
             .buffered(4)
             .try_collect()
             .await?;
-        if !results.is_empty() && !results.iter().any(|r| r.0) {
+        if !results.is_empty() && !results.iter().any(|r| r.0.is_some()) {
             return Ok(Some(
                 json!({"encryption_unavailable":true,"no_verified_recipient":true}).to_string(),
             ));

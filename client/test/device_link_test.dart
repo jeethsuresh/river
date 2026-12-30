@@ -301,7 +301,7 @@ void main() {
   }
 
   test(
-    'missing runs split when keys arrive, preserving source events and per-device send mode',
+    'missing messages reappear in place as keys arrive without changing the source',
     () {
       final locked = <String, dynamic>{
         'type': 'm.room.encrypted',
@@ -321,14 +321,10 @@ void main() {
         'river_encrypted': false,
       };
       final events = [locked, locked, locked, clear, locked];
-      expect(bundleMissingKeys(events).map((e) => e['missing_count']), [
-        3,
-        null,
-        1,
-      ]);
-      expect(locked.containsKey('missing_count'), false);
+      expect(readableMessages(events), [clear]);
+      expect(events, hasLength(5));
       events[1] = clear;
-      expect(bundleMissingKeys(events).length, 5);
+      expect(readableMessages(events), [clear, clear]);
       expect(sendingDevices(events)['@a:x'], [
         'A · Encrypted',
         'Desk (B) · Unencrypted',

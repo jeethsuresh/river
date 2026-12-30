@@ -1,3 +1,9 @@
+# River 0.20.0 (Android build 57)
+
+- Verified devices can pick up new encrypted messages sent while they were offline, including before the sender’s next sync.
+- Chats and threads hide messages this device cannot open. Messages appear in their original position when recovered.
+- Choose Request missing messages in the conversation menu to ask senders for encrypted copies. Recovery needs an approved device with access to the original.
+
 # River 0.18.0 (Android build 55)
 
 - New encrypted messages go only to devices signed by their owner. Verify your device before sending or receiving these messages.

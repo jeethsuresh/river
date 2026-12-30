@@ -7,6 +7,9 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:river/api.dart';
 import 'package:river/main.dart';
+import 'package:river/ios_push.dart';
+import 'package:river/matrix_timeline.dart';
+import 'package:river/content_widgets.dart';
 import 'package:river/rich_composer.dart';
 
 import 'matrix_messaging_test.dart' show matrixProfile, MemoryMatrixStorage;
@@ -28,6 +31,8 @@ Json dm(String id, String wire, {required bool encrypted, String peer = bob}) =>
 
 class FallbackTransport extends FlowTransport {
   final reads = <(String, String?)>[];
+  final recovered = <Json>[];
+  bool noApprovedSender = false;
   final routes = <(String, String)>[];
   bool encryptionBlocked = false,
       failEnableEncryption = false,
@@ -66,6 +71,17 @@ class FallbackTransport extends FlowTransport {
 
   @override
   Future<Json> action(Json payload) async {
+    if (payload['action'] == 'retry_decryption') {
+      actions.add(payload);
+      return {'events': recovered};
+    }
+    if (payload['action'] == 'request_messages') {
+      actions.add(payload);
+      return {
+        'sent': noApprovedSender ? 0 : (payload['events'] as List).length,
+        'pending': 0,
+      };
+    }
     if (payload['action'] == 'encrypt' && failEnableEncryption) {
       actions.add(payload);
       throw StateError('Encryption setup is unavailable');
@@ -213,36 +229,161 @@ void main() {
     },
   );
 
+  Json locked(int i) => {
+    'event_id': 'locked-$i',
+    'type': 'm.room.encrypted',
+    'sender': bob,
+    'room_id': secureRoom,
+    'content': <String, dynamic>{
+      'device_id': 'PHONE',
+      'ciphertext': 'raw ciphertext',
+      'body': 'untrusted body',
+    },
+    'origin_server_ts': i,
+  };
+
   testWidgets(
-    'adjacent locked messages offer one verification and confirmed fallback',
+    'missing messages stay hidden and only an explicit request sends identifiers',
     (tester) async {
-      final engine = FallbackTransport();
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(IOSPush.channel, (call) async {
+        if (call.method == 'prepareMatrix') return call.arguments;
+        if (call.method == 'takeOpen') return <String, dynamic>{};
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(IOSPush.channel, null),
+      );
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final engine = FallbackTransport()..verified = true;
       final api = await openConversation(engine, disposeWithWidget: true);
-      api.events = [
-        for (var i = 0; i < 3; i++)
-          {
-            'event_id': 'locked-$i',
-            'type': 'm.room.encrypted',
-            'sender': bob,
-            'room_id': secureRoom,
-            'content': <String, dynamic>{'device_id': 'PHONE'},
-            'origin_server_ts': i,
-          },
-      ];
+      api.events = [locked(1), locked(2), locked(3)];
       await tester.pumpWidget(RiverApp(api: api, boot: false));
       await tester.pumpAndSettle();
-      expect(find.text('3 encrypted messages'), findsOneWidget);
-      expect(find.text('Verify session'), findsOneWidget);
-      await tester.tap(find.text('Send unencrypted'));
+      expect(find.textContaining('encrypted message'), findsNothing);
+      expect(find.text('Encrypted message'), findsNothing);
+      expect(find.text('Verify session'), findsNothing);
+      expect(find.textContaining('untrusted body'), findsNothing);
+      expect(find.textContaining('raw ciphertext'), findsNothing);
+      expect(find.text('Start the conversation.'), findsNothing);
+      expect(find.byType(ContentCard), findsNothing);
+      final requests = engine.actions.where(
+        (a) => a['action'] == 'request_messages',
+      );
+      expect(requests, isEmpty);
+      await tester.tap(find.byTooltip('Group options'));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('Request missing messages'));
+      await tester.pumpAndSettle();
+      expect(requests.single['events'], [
+        for (final i in [3, 2, 1]) {'room': secureRoom, 'event': 'locked-$i'},
+      ]);
       expect(api.sendingUnencrypted('direct'), false);
-      await tester.tap(find.text('Continue unencrypted'));
-      await tester.pumpAndSettle();
-      expect(api.sendingUnencrypted('direct'), true);
       expect(engine.sentEvents, isEmpty);
+      expect(api.events, hasLength(3));
       await tester.pumpWidget(const SizedBox());
     },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
   );
+
+  test(
+    'requests skip redactions, duplicates, readable and detached rooms',
+    () async {
+      final engine = FallbackTransport()..verified = true;
+      final api = await openConversation(engine);
+      final result = await api.requestMissingMessages('direct', [
+        ...api.events,
+        locked(1),
+        locked(1),
+        {...locked(2), 'removed': true},
+        {...locked(3), 'room_id': olderRoom},
+        {...locked(4), 'room_id': '!detached:example.org'},
+        {
+          ...locked(5),
+          'unsigned': {'redacted_because': {}},
+        },
+        for (var i = 6; i <= 26; i++) locked(i),
+      ]);
+      expect(result.sent, 22);
+      expect(result.unavailable, 0);
+      final requests = engine.actions.where(
+        (a) => a['action'] == 'request_messages',
+      );
+      expect(requests.map((r) => (r['events'] as List).length), [20, 2]);
+      expect(engine.sentEvents, isEmpty);
+    },
+  );
+
+  test(
+    'late recovery of a cached thread preserves the original reply and room',
+    () async {
+      final engine = FallbackTransport()..verified = true;
+      final api = await openConversation(engine);
+      final id =
+          api.events.firstWhere((e) => e['room_id'] == secureRoom)['event_id']
+              as String;
+      engine.localValues['thread:$secureRoom:$id'] = {
+        'events': [locked(1), locked(2)],
+      };
+      final initial = await api.thread('direct', id, eventRoom: secureRoom);
+      expect(
+        readableMessages((initial['events'] as List).cast<Json>()),
+        isEmpty,
+      );
+      engine.recovered.addAll([
+        {
+          ...locked(1),
+          'type': 'm.room.message',
+          'content': {'body': 'restored'},
+          'river_encrypted': true,
+        },
+        {
+          ...locked(2),
+          'type': 'm.room.message',
+          'room_id': olderRoom,
+          'content': {'body': 'unrelated'},
+        },
+      ]);
+      final next = await api.thread('direct', id, eventRoom: secureRoom);
+      final visible = readableMessages((next['events'] as List).cast<Json>());
+      expect(visible.single['event_id'], 'locked-1');
+      expect(visible.single['river_encrypted'], true);
+      expect(visible.single['content']['body'], 'restored');
+      expect(engine.sentEvents, isEmpty);
+    },
+  );
+
+  test('an unreachable sender never causes an unencrypted resend', () async {
+    final engine = FallbackTransport()
+      ..verified = true
+      ..noApprovedSender = true;
+    final api = await openConversation(engine);
+    final result = await api.requestMissingMessages('direct', [locked(1)]);
+    expect(result, (sent: 0, pending: 0, unavailable: 1));
+    expect(engine.sentEvents, isEmpty);
+    expect(api.sendingUnencrypted('direct'), false);
+  });
+
+  test('an unapproved device cannot start recovery', () async {
+    final engine = FallbackTransport();
+    final api = await openConversation(engine);
+    await expectLater(
+      api.requestMissingMessages('direct', [locked(1)]),
+      throwsStateError,
+    );
+    expect(
+      engine.actions.where((a) => a['action'] == 'request_messages'),
+      isEmpty,
+    );
+    expect(engine.sentEvents, isEmpty);
+  });
 
   test(
     'opening a direct chat survives failed optional encryption setup',

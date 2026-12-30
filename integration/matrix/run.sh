@@ -75,13 +75,18 @@ docker run -d --name "$name-native" --network "$name" --network-alias native.tes
   -e POSTGRES_HOST=postgres -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres \
   -e WALLABY_SKIP=1 -e INTEROP_HOLD=1 -e INTEROP_SERVE_ONLY=1 -e INTEROP_AUTO_VERSIONS="$automatic_versions" \
   --entrypoint mix "$server_image" run --no-start integration/matrix/native.exs >/dev/null
-for attempt in $(seq 1 90); do
-  if docker logs "$name-native" 2>&1 | grep -q 'INTEROP CRYPTO SERVER READY'; then break; fi
-  if [[ $(docker inspect -f '{{.State.Running}}' "$name-native") != true ]] || (( attempt == 90 )); then
-    docker logs --tail 40 "$name-native"; exit 1
+# A cold Gravitas process loads the application and migrates its database
+# before emitting the ready marker. Keep the client checks independent of
+# startup time, and fail immediately if the server exits.
+started=$SECONDS
+until docker logs "$name-native" 2>&1 | grep -q 'INTEROP CRYPTO SERVER READY'; do
+  if [[ $(docker inspect -f '{{.State.Running}}' "$name-native") != true ]] || (( SECONDS - started >= 600 )); then
+    echo "Gravitas ($reference_mode) failed to start after $((SECONDS - started))s" >&2
+    exit 1
   fi
   sleep 1
 done
+echo "Gravitas ($reference_mode) ready after $((SECONDS - started))s"
 docker run --name "$name-client" --network "$name" --security-opt label=disable \
   --tmpfs /tmp:rw,size=1024m \
   -v "$fixtures/ca.pem:/fixtures/ca.pem:ro" "${client_args[@]}"

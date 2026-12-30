@@ -317,6 +317,7 @@ class _RiverShellState extends State<RiverShell> {
     if (id == null) return;
     final seen = <String?>{};
     for (final event in app.events.reversed) {
+      if (needsRoomKey(event)) continue;
       if (event['event_id'] case final String eventId
           when seen.add(event['room_id'] as String?)) {
         unawaited(action(() => app.markRead(id, eventId)));
@@ -1472,21 +1473,19 @@ class _RiverShellState extends State<RiverShell> {
         g['kind'] == 'space' && viewFilter == 'Chat' && !spaceChat;
     final voiceRoom = !matrixOnly && g['channel_kind'] == 'drop_in';
     final needsMessaging = app.matrixEnabled && !app.matrixConnected;
-    final items = bundleMissingKeys(
-      app.events.where((e) {
-        if (viewFilter == 'Chat') {
-          final relation = (e['content'] as Json)['m.relates_to'] as Json?;
-          return (e['type'] == 'm.room.encrypted' ||
-                  e['type'] == 'm.room.message' ||
-                  e['type'] == 'm.sticker' ||
-                  e['type'] == 'cool.gravitas.river.invitation.v1') &&
-              relation?['rel_type'] != 'm.thread' &&
-              crossRoomThread(e) == null;
-        }
-        return e['type'] ==
-            'cool.gravitas.river.${viewFilter == 'Posts' ? 'post' : 'discussion'}.v1';
-      }),
-    );
+    final missing = app.events.any(needsRoomKey);
+    final items = readableMessages(app.events).where((e) {
+      if (viewFilter == 'Chat') {
+        final relation = (e['content'] as Json)['m.relates_to'] as Json?;
+        return (e['type'] == 'm.room.message' ||
+                e['type'] == 'm.sticker' ||
+                e['type'] == 'cool.gravitas.river.invitation.v1') &&
+            relation?['rel_type'] != 'm.thread' &&
+            crossRoomThread(e) == null;
+      }
+      return e['type'] ==
+          'cool.gravitas.river.${viewFilter == 'Posts' ? 'post' : 'discussion'}.v1';
+    }).toList();
     final listKey = '${app.accountKey}:${g['id']}:$viewFilter:$spaceChat';
     final last = items.lastOrNull?['event_id'] as String?;
     final now = DateTime.now();
@@ -1588,6 +1587,14 @@ class _RiverShellState extends State<RiverShell> {
                   PopupMenuButton<String>(
                     tooltip: 'Group options',
                     onSelected: (v) => action(() async {
+                      if (v == 'recover') {
+                        await requestMissingMessages(
+                          context,
+                          app,
+                          g['id'] as String,
+                          app.events,
+                        );
+                      }
                       if (v == 'unencrypted') {
                         await changeSendMode(g['id'] as String);
                       }
@@ -1719,6 +1726,14 @@ class _RiverShellState extends State<RiverShell> {
                       }
                     }),
                     itemBuilder: (_) => [
+                      if (missing &&
+                          app.matrixConnected &&
+                          viewFilter == 'Chat')
+                        PopupMenuItem(
+                          enabled: !app.readOnly && !app.requestingMessages,
+                          value: 'recover',
+                          child: const Text('Request missing messages'),
+                        ),
                       if (!app.readOnly &&
                           app.matrix.deviceVerified != false &&
                           !app.sendingUnencrypted(g['id'] as String) &&
@@ -1927,6 +1942,8 @@ class _RiverShellState extends State<RiverShell> {
                   room: g['id'] as String,
                   kind: viewFilter == 'Posts' ? 'post' : 'discussion',
                 )
+              : items.isEmpty && missing && !app.loadingOpenHistory
+              ? const SizedBox.shrink()
               : items.isEmpty
               ? Center(
                   child: Text(
@@ -2070,11 +2087,6 @@ class _RiverShellState extends State<RiverShell> {
               app: app,
               room: g['id'] as String,
               event: e,
-              unencrypted:
-                  app.canSendUnencrypted(g['id'] as String) &&
-                      !app.sendingUnencrypted(g['id'] as String)
-                  ? () => changeSendMode(g['id'] as String)
-                  : null,
               reply: () async {
                 final relation =
                     (e['content'] as Json)['m.relates_to'] as Json?;
@@ -2103,9 +2115,7 @@ class _RiverShellState extends State<RiverShell> {
     final fallback = app.sendingUnencrypted(id);
     final unencrypted = app.isUnencryptedChat(id, app.composerWire(id));
     final offerFallback =
-        app.canSendUnencrypted(id) &&
-        app.matrix.deviceVerified == false &&
-        !app.events.any(needsRoomKey);
+        app.canSendUnencrypted(id) && app.matrix.deviceVerified == false;
     if (!fallback && !unencrypted && !offerFallback) {
       return const SizedBox.shrink();
     }

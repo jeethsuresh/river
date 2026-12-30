@@ -25,12 +25,12 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 quircs = "0.10"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-matrix-sdk = { version = "=0.19.1", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding", "bundled-sqlite", "qrcode"] }
+matrix-sdk = { version = "=0.19.1", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding", "experimental-send-custom-to-device", "bundled-sqlite", "qrcode"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 tokio = { version = "1", features = ["sync", "rt-multi-thread", "macros"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-matrix-sdk = { version = "=0.19.1", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding", "indexeddb", "qrcode", "js"] }
+matrix-sdk = { version = "=0.19.1", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding", "experimental-send-custom-to-device", "indexeddb", "qrcode", "js"] }
 tokio = { version = "1", features = ["sync", "macros"] }
 
 [target.'cfg(target_os = "android")'.dependencies]

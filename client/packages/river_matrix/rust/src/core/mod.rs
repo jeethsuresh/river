@@ -10,6 +10,7 @@ mod local;
 mod media;
 mod notification;
 mod recipients;
+mod repair;
 mod reset;
 mod security;
 #[cfg(all(test, not(target_family = "wasm")))]

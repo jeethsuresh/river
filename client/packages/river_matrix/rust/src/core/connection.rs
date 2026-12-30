@@ -80,6 +80,7 @@ pub struct MatrixCore {
     closed: AtomicBool,
     pub(crate) verification_flows: Arc<Mutex<Vec<String>>>,
     pub(super) device_activity: Mutex<DeviceActivity>,
+    pub(super) repairs: super::repair::Repairs,
     pub(crate) pending_fallbacks: Mutex<HashMap<OwnedRoomId, OwnedRoomId>>,
 }
 
@@ -236,6 +237,7 @@ impl MatrixCore {
             }
         });
         Self {
+            repairs: super::repair::Repairs::listen(&client),
             client,
             #[cfg(any(target_os = "ios", test))]
             ios_store: None,
@@ -424,6 +426,7 @@ impl MatrixCore {
             }
         };
         self.active()?;
+        Box::pin(self.process_repairs()).await;
         let mut result: Value = serde_json::from_str(&self.rooms().await.map_err(sdk_error)?)?;
         result["changed"] = json!(changed);
         result["credentials_changed"] = json!(credentials_changed);
@@ -611,7 +614,9 @@ impl MatrixCore {
                 Ok(value)
             })
             .collect();
-        Ok(json!({"events": events?, "next_cursor": page.end}).to_string())
+        let mut events = events?;
+        self.apply_repairs(&room, &mut events).await;
+        Ok(json!({"events": events, "next_cursor": page.end}).to_string())
     }
 
     pub async fn members(&self, room: String) -> Result<String> {
@@ -674,6 +679,7 @@ impl MatrixCore {
             data[key].as_str().with_context(|| format!("Missing {key}"))
         };
         match text("action")? {
+            "request_messages" => return Box::pin(self.request_messages(&data)).await,
             "retry_decryption" => return self.retry_decryption(&data).await,
             "acknowledge_identities" => return self.acknowledge_identities(&data).await,
             "reset_devices" => return self.reset_devices(&data).await,
