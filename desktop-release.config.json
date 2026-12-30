@@ -2,15 +2,13 @@
   "name": "River",
   "directory": "client",
   "engine": "flutter",
-  "version": "0.18.0",
-  "versionCode": 18000,
+  "version": "0.19.0",
+  "versionCode": 19000,
   "flutterVersion": "3.47.7",
   "flutterRevision": "abaf9c523780a608bd46686fd5e53740a07077f8",
   "defines": [],
   "changes": [
-    "New encrypted messages go only to devices signed by their owner. Verify your device before sending or receiving these messages.",
-    "Reset encryption with your Gravitas password to sign out other Matrix sessions and get a new recovery key. Older messages may be lost if this device lacks their keys.",
-    "Review a contact’s changed encryption identity before sending in each affected chat."
+    "Images download and appear inline automatically. River caches them on this device. You can turn this off for each conversation."
   ],
   "schemaVersion": 1,
   "slug": "river",

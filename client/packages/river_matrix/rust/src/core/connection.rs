@@ -168,6 +168,13 @@ impl MatrixCore {
             builder.indexeddb_store(&store, Some(&store_key))
         };
         let client = builder.build().await.map_err(sdk_error)?;
+        // Retain even a 32 MiB attachment plus store encryption overhead.
+        // Use the SDK's periodic eviction, including for memory-only sessions.
+        let policy = matrix_sdk::media::MediaRetentionPolicy::new()
+            .with_max_cache_size(Some(if store.is_empty() { 64 } else { 256 } * 1024 * 1024))
+            .with_max_file_size(Some(33 * 1024 * 1024));
+        // Cache maintenance failures must not prevent sign-in.
+        let _ = client.media().set_media_retention_policy(policy).await;
         #[cfg(any(target_os = "ios", test))]
         let ios_shared = !store.is_empty() && crate::ios::configuration(&store)?.is_some();
         #[cfg(any(target_os = "ios", test))]

@@ -133,6 +133,21 @@ connection; this is not an automatic outgoing message queue. Earlier history
 and threads that have not been loaded require a connection. Logout or an
 explicit session rejection clears the visible profile and its startup identity.
 
+Open **Group options → Conversation media** to choose how a chat handles
+images on this device. Automatic downloads are on by default. Images load
+inline as you browse and can be opened fullscreen. Turning downloads off
+leaves a manual download button. Matrix files use the device's SDK media
+cache with periodic cleanup targeting 256 MiB. Temporary sessions keep
+Matrix media in memory only.
+
+On Android and iOS, **Save to photo library** is off by default. Enable it
+for a conversation to download and save new incoming image and video
+attachments when River syncs, even while another chat is open. This choice
+is independent of inline downloads. It excludes stickers, links, your own
+uploads and messages from before you enabled it. Saved copies can be
+visible to other apps or cloud backups and remain after you turn saving off.
+Temporary sessions do not offer automatic saving.
+
 Linked images/GIFs are fetched anonymously, validated and cached in the browser
 Cache API on web and application support files on native. The image index uses
 URL hashes, verifies saved bytes and evicts oldest images within a 128 MiB budget.

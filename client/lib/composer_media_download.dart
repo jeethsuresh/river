@@ -9,7 +9,7 @@ import 'composer_attachments.dart';
 
 Future<Uint8List> downloadComposerMedia(RiverApi app, Json content) async {
   if (app.matrixConnected) {
-    return app.matrix.transport.downloadAttachment(content);
+    return app.matrix.media!.download(content);
   }
   final file = content['file'] as Json?;
   final mxc = mxcUri(file?['url'] ?? content['url']);

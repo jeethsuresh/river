@@ -204,44 +204,44 @@ void main() {
     },
   );
 
-  testWidgets('a downloaded Matrix image opens in the fullscreen preview', (
-    tester,
-  ) async {
-    final engine = AttachmentTransport();
-    final api = await connected(engine, []);
-    addTearDown(api.dispose);
-    await tester.pumpWidget(
-      screen(
-        Scaffold(
-          body: MatrixAttachmentCard(
-            app: api,
-            content: const {
-              'msgtype': 'm.image',
-              'body': 'photo.gif',
-              'file': {'url': 'mxc://example.org/photo'},
-            },
+  testWidgets(
+    'a Matrix image downloads automatically and opens in fullscreen',
+    (tester) async {
+      final engine = AttachmentTransport();
+      final api = await connected(engine, []);
+      addTearDown(api.dispose);
+      await tester.pumpWidget(
+        screen(
+          Scaffold(
+            body: MatrixAttachmentCard(
+              app: api,
+              content: const {
+                'msgtype': 'm.image',
+                'body': 'photo.gif',
+                'file': {'url': 'mxc://example.org/photo'},
+              },
+            ),
           ),
         ),
-      ),
-    );
-    final download = find.byTooltip('Download attachment');
-    await tester.tap(download);
-    await tester.pumpAndSettle();
-    final inline = find.byType(Image);
-    final provider = tester.widget<Image>(inline).image;
-    final imageContext = tester.element(inline);
-    await tester.runAsync(() => precacheImage(provider, imageContext));
-    await tester.pumpAndSettle();
+      );
+      expect(find.byTooltip('Download attachment'), findsNothing);
+      await tester.pumpAndSettle();
+      final inline = find.byType(Image);
+      final provider = tester.widget<Image>(inline).image;
+      final imageContext = tester.element(inline);
+      await tester.runAsync(() => precacheImage(provider, imageContext));
+      await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('View fullscreen'));
-    await tester.pumpAndSettle();
-    expect(find.byType(Image), findsNWidgets(2));
-    await tester.tap(find.byTooltip('Close image preview'));
-    await tester.pumpAndSettle();
-    expect(engine.downloads, 1);
-    expect(find.byTooltip('Save a copy'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
+      await tester.tap(find.byTooltip('View fullscreen'));
+      await tester.pumpAndSettle();
+      expect(find.byType(Image), findsNWidgets(2));
+      await tester.tap(find.byTooltip('Close image preview'));
+      await tester.pumpAndSettle();
+      expect(engine.downloads, 1);
+      expect(find.byTooltip('Save a copy'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'old attachment messages retain names without download or retry controls',

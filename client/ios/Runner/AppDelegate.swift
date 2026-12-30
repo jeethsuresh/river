@@ -1,5 +1,6 @@
 import CryptoKit
 import Flutter
+import Photos
 import Security
 import UIKit
 import UserNotifications
@@ -36,6 +37,38 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
     NotificationSession.installCallbacks()
     GeneratedPluginRegistrant.register(with: self)
     if let controller = window?.rootViewController as? FlutterViewController {
+      let photos = FlutterMethodChannel(
+        name: "cool.gravitas.river/photo-library", binaryMessenger: controller.binaryMessenger
+      )
+      photos.setMethodCallHandler { call, result in
+        switch call.method {
+        case "authorize":
+          PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            DispatchQueue.main.async { result(status == .authorized) }
+          }
+        case "save":
+          guard PHPhotoLibrary.authorizationStatus(for: .addOnly) == .authorized,
+                let args = call.arguments as? [String: Any],
+                let bytes = args["bytes"] as? FlutterStandardTypedData,
+                !bytes.data.isEmpty, bytes.data.count <= 32 * 1024 * 1024,
+                let video = args["video"] as? Bool else {
+            result(FlutterError(code: "photos", message: "Photo library unavailable.", details: nil))
+            return
+          }
+          PHPhotoLibrary.shared().performChanges({
+            PHAssetCreationRequest.forAsset().addResource(
+              with: video ? .video : .photo, data: bytes.data, options: nil
+            )
+          }) { saved, _ in
+            DispatchQueue.main.async {
+              if saved { result(nil) }
+              else { result(FlutterError(code: "photos", message: "Could not save this attachment.", details: nil)) }
+            }
+          }
+        default:
+          result(FlutterMethodNotImplemented)
+        }
+      }
       let sharedFiles = FlutterMethodChannel(
         name: "cool.gravitas.river/shared-files", binaryMessenger: controller.binaryMessenger
       )

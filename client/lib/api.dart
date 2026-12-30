@@ -101,6 +101,25 @@ class RiverApi extends ChangeNotifier {
             }
           },
     syncEnabled: liveEnabled,
+    onMediaSync: (wires) {
+      if (_disposed || user == null || !active) return;
+      final media = matrix.media!;
+      for (final group in _matrixGroups(_delegatedGroups)) {
+        final room = group['room_id'];
+        if (group['id'] == selected ||
+            room is! String ||
+            !media.forRoom(room).save ||
+            group['membership'] != 'join') {
+          continue;
+        }
+        for (final wire
+            in (group['history_rooms'] as List? ?? [room]).cast<String>()) {
+          if (wires == null || wires.contains(wire)) {
+            unawaited(media.syncRoom(room, wire));
+          }
+        }
+      }
+    },
     changed: () {
       if (!_disposed && !_restoringLocal && user != null && active) {
         changes.add(null);
@@ -640,6 +659,11 @@ class RiverApi extends ChangeNotifier {
       _identity.write(_favouritesKey, jsonEncode(people.toList()..sort()));
 
   String? matrixRoom(String id) => group(id)?['room_id'] as String?;
+  bool automaticImages(String? id) =>
+      id == null ||
+      !matrixEnabled ||
+      (matrixConnected && matrix.media!.forRoom(matrixRoom(id)).automatic);
+
   bool encrypted(String id) => group(id)?['encrypted'] == true;
 
   List<String> conversationWires(String id) {
@@ -1460,6 +1484,13 @@ class RiverApi extends ChangeNotifier {
           .toList();
       if (updates.isNotEmpty) {
         _mergeEvents(updates);
+        if (matrixRoom(id) case final String room) {
+          final recovered = updates.map((e) => e['event_id']).toSet();
+          matrix.media?.observe(
+            room,
+            events.where((e) => recovered.contains(e['event_id'])),
+          );
+        }
         notifyListeners();
         await _saveHistory(id);
       }
@@ -1500,6 +1531,7 @@ class RiverApi extends ChangeNotifier {
               _historyCursors[room] = result['next_cursor'] as String?;
             }
             latest.addAll(page);
+            unawaited(matrix.media?.syncRoom(wire, room, firstPage: result));
           }
           _mergeEvents(latest);
           _setHistoryCursor();

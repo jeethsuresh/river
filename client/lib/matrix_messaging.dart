@@ -11,6 +11,7 @@ import 'matrix_store_location.dart';
 import 'ios_push.dart';
 import 'performance.dart';
 import 'connection_health.dart';
+import 'conversation_media.dart';
 import 'secure_storage.dart';
 
 typedef MatrixJson = Map<String, dynamic>;
@@ -291,6 +292,7 @@ class MatrixMessaging extends ChangeNotifier {
   MatrixMessaging({
     required this.request,
     required this.changed,
+    this.onMediaSync,
     MatrixFactory? factory,
     MatrixStorage? storage,
     Future<String> Function(String)? storeLocation,
@@ -328,6 +330,23 @@ class MatrixMessaging extends ChangeNotifier {
   bool get verificationDeferred =>
       _configuration?['verification_deferred'] == true;
   final VoidCallback changed;
+  final void Function(Set<String>? rooms)? onMediaSync;
+  ConversationMedia? media;
+  bool _firstSync = true;
+
+  Future<void> _attach(MatrixTransport engine, int generation) async {
+    // A standalone messaging client has no media consumer. Keep local UI
+    // reads out of its device and credential lifecycle.
+    final deviceMedia = onMediaSync == null
+        ? null
+        : ConversationMedia(this, engine, notifyListeners);
+    await deviceMedia?.restore();
+    _guard(generation);
+    _transport = engine;
+    media = deviceMedia;
+    _firstSync = true;
+  }
+
   final MatrixFactory factory;
   final MatrixStorage storage;
   final Future<String> Function(String) storeLocation;
@@ -500,7 +519,7 @@ class MatrixMessaging extends ChangeNotifier {
         try {
           final snapshot = loadRooms ? await engine.rooms() : {'rooms': []};
           _guard(generation);
-          _transport = engine;
+          await _attach(engine, generation);
           _applyRooms(snapshot);
           notifyListeners();
           changed();
@@ -508,6 +527,7 @@ class MatrixMessaging extends ChangeNotifier {
         } catch (_) {
           if (generation == _generation) {
             _transport = null;
+            media = null;
             _configuration = null;
             _credentialOwner = null;
           }
@@ -730,7 +750,7 @@ class MatrixMessaging extends ChangeNotifier {
           }
           _guard(generation);
         }
-        _transport = engine;
+        await _attach(engine, generation);
         engine = null;
         _applyRooms(snapshot);
         changed();
@@ -900,6 +920,16 @@ class MatrixMessaging extends ChangeNotifier {
         _connection.succeeded(observation);
         _applyRooms(snapshot);
         notifyListeners();
+        if (_active && media?.saving == true) {
+          onMediaSync?.call(
+            _firstSync
+                ? null
+                : (snapshot['changed'] as List? ?? [])
+                      .whereType<String>()
+                      .toSet(),
+          );
+        }
+        if (_active) _firstSync = false;
         return snapshot;
       } catch (e) {
         if (generation == _generation && matrixNetworkFailure(e)) {
@@ -973,7 +1003,10 @@ class MatrixMessaging extends ChangeNotifier {
   bool get active => _active;
   set active(bool value) {
     final transition = _active != value;
-    if (transition) _connection.reset();
+    if (transition) {
+      _firstSync = true;
+      _connection.reset();
+    }
     _active = value;
     if (value) _startSync();
     if (transition) notifyListeners();
@@ -1004,6 +1037,7 @@ class MatrixMessaging extends ChangeNotifier {
           if ('$e'.contains('RIVER_MATRIX_SESSION_EXPIRED')) {
             final old = _transport;
             _transport = null;
+            media = null;
             _credentialOwner = null;
             _connection.reset();
             error =
@@ -1036,6 +1070,7 @@ class MatrixMessaging extends ChangeNotifier {
     if (logout) _revokeBefore = _generation;
     final old = _transport;
     _transport = null;
+    media = null;
     _temporary = false;
     _temporaryApproval = null;
     _configuration = null;

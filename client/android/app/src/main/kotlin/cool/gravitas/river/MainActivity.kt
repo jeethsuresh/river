@@ -36,6 +36,9 @@ open class MainActivity : GravitasFlutterActivity() {
     }
     private var notifications: MethodChannel? = null
     private var sharedFiles: MethodChannel? = null
+    private var photoPermission: MethodChannel.Result? = null
+    private fun canAddPhotos() = Build.VERSION.SDK_INT >= 29 ||
+        checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
     private var permissionReply: MethodChannel.Result? = null
     private fun notificationOpen(consume: Boolean = true): Map<String, String>? {
         if (intent?.action != StorePush.OPEN) return null
@@ -66,6 +69,10 @@ open class MainActivity : GravitasFlutterActivity() {
     }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 4203) {
+            photoPermission?.success(canAddPhotos())
+            photoPermission = null
+        }
         if (requestCode == 4202) {
             val enabled = StorePush.allowed(this)
             StorePush.enable(this, enabled)
@@ -75,6 +82,37 @@ open class MainActivity : GravitasFlutterActivity() {
     }
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "cool.gravitas.river/photo-library")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "authorize" -> when {
+                        canAddPhotos() -> result.success(true)
+                        photoPermission != null -> result.success(false)
+                        else -> {
+                            photoPermission = result
+                            requestPermissions(arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE), 4203)
+                        }
+                    }
+                    "save" -> {
+                        val bytes = call.argument<ByteArray>("bytes")
+                        val video = call.argument<Boolean>("video") == true
+                        if (!canAddPhotos() || bytes == null) {
+                            result.error("photos", "Photo library unavailable.", null)
+                            return@setMethodCallHandler
+                        }
+                        val context = applicationContext
+                        Thread {
+                            try {
+                                PhotoLibrary.save(context, bytes, video)
+                                result.success(null)
+                            } catch (_: Exception) {
+                                result.error("photos", "Could not save this attachment.", null)
+                            }
+                        }.start()
+                    }
+                    else -> result.notImplemented()
+                }
+            }
         sharedFiles = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "cool.gravitas.river/shared-files").also { channel ->
             channel.setMethodCallHandler { call, result ->
                 try {

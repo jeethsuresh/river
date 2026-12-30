@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -69,11 +70,12 @@ class MatrixAttachmentCard extends StatefulWidget {
     required this.app,
     required this.content,
     this.sticker = false,
+    this.automatic = true,
     this.compact = false,
   });
   final RiverApi app;
   final Json content;
-  final bool sticker, compact;
+  final bool sticker, compact, automatic;
   @override
   State<MatrixAttachmentCard> createState() => _MatrixAttachmentCardState();
 }
@@ -82,35 +84,68 @@ class _MatrixAttachmentCardState extends State<MatrixAttachmentCard> {
   Uint8List? bytes;
   bool busy = false;
   String? error;
+  int revision = 0;
+  Object? source;
+  Object get identity => (
+    widget.app,
+    widget.app.accountKey,
+    widget.app.matrixConnected ? widget.app.matrix.transport : null,
+    widget.sticker,
+    jsonEncode([
+      widget.content['msgtype'],
+      widget.content['file'],
+      widget.content['url'],
+    ]),
+  );
+  bool get automatic =>
+      widget.sticker ||
+      (widget.automatic && widget.content['msgtype'] == 'm.image');
+
   @override
   void initState() {
     super.initState();
-    if (widget.sticker) download();
+    source = identity;
+    if (automatic) download();
+  }
+
+  @override
+  void didUpdateWidget(MatrixAttachmentCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final next = identity;
+    if (source != next) {
+      source = next;
+      revision++;
+      bytes = null;
+      busy = false;
+      error = null;
+      if (automatic) download();
+    } else if (!oldWidget.automatic && automatic && bytes == null && !busy) {
+      download();
+    }
   }
 
   Future<void> download() async {
-    final account = widget.app.accountKey;
+    final request = ++revision;
+    bool current() => mounted && revision == request && source == identity;
     setState(() {
       busy = true;
       error = null;
     });
     try {
       final result = await downloadComposerMedia(widget.app, {
-        if (widget.sticker) 'msgtype': 'm.image',
         ...widget.content,
+        if (widget.sticker) 'msgtype': 'm.image',
       });
-      if (mounted && account == widget.app.accountKey) {
-        setState(() => bytes = result);
-      }
+      if (current()) setState(() => bytes = result);
     } catch (_) {
-      if (mounted) {
+      if (current()) {
         setState(
           () => error =
               'Unable to download and verify this attachment. Try again.',
         );
       }
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (current()) setState(() => busy = false);
     }
   }
 
