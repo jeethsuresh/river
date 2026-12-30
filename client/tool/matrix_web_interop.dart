@@ -296,13 +296,16 @@ Future<void> main() async {
     for (var attempt = 0; attempt < 20; attempt++) {
       await sync(second, secondSession);
       await sync(first, saved);
-      if (await hasBody(second, room)) {
+      final status = jsonDecode(await second.security()) as Json;
+      if (status['device_verified'] == true &&
+          status['has_private_identity'] == true &&
+          await hasBody(second, room)) {
         recovered = true;
         break;
       }
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
-    await verify(recovered, 'QR did not recover the old encrypted message');
+    await verify(recovered, 'QR did not verify the device and restore history');
     progress('encrypted attachment');
     final attachment =
         jsonDecode(
@@ -315,13 +318,26 @@ Future<void> main() async {
               ),
             )
             as Json;
-    await sync(second, secondSession);
-    final history = jsonDecode(await second.history(room: room)) as Json;
-    final file =
-        (history['events'] as List).firstWhere(
-              (e) => e['event_id'] == attachment['event_id'],
-            )
-            as Json;
+    await verify(
+      attachment['event_id'] is String && attachment['river_encrypted'] == true,
+      'The attachment was not sent encrypted',
+    );
+    // The room event and its to-device key can arrive in separate syncs.
+    Json? file;
+    for (var attempt = 0; attempt < 20 && file == null; attempt++) {
+      await sync(second, secondSession);
+      final history = jsonDecode(await second.history(room: room)) as Json;
+      for (final event in (history['events'] as List).cast<Json>()) {
+        if (event['event_id'] == attachment['event_id'] &&
+            event['type'] == 'm.room.message' &&
+            event['river_encrypted'] == true &&
+            event['content']['msgtype'] == 'm.file') {
+          file = event;
+          break;
+        }
+      }
+    }
+    if (file == null) throw StateError('Verified device did not decrypt file');
     final bytes = await second.downloadAttachment(
       content: jsonEncode(file['content']),
     );

@@ -112,12 +112,14 @@ impl MatrixCore {
         if !room.encryption_state().is_encrypted() {
             return Ok(None);
         }
-        let own = self
-            .client
-            .encryption()
-            .get_own_device()
+        // Our other devices are recipients too. The local signature list can
+        // lag a QR confirmation or a revocation, even in a room with only us.
+        let encryption = self.client.encryption();
+        encryption
+            .request_user_identity(&self.own_user)
             .await
             .map_err(sdk_error)?;
+        let own = encryption.get_own_device().await.map_err(sdk_error)?;
         if !own.is_some_and(|d| d.is_verified() && d.is_cross_signed_by_owner()) {
             return Ok(Some(ENCRYPTION_UNAVAILABLE.into()));
         }
