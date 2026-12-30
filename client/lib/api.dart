@@ -70,6 +70,7 @@ class RiverApi extends ChangeNotifier {
        _matrixFactory = matrixFactory,
        _matrixStorage = matrixStorage,
        _matrixStoreLocation = matrixStoreLocation;
+  Future<bool> Function(List<String> users)? reviewIdentityChanges;
   final bool liveEnabled;
   final bool matrixEnabled;
   final Future<bool> Function(Uri)? authLaunch;
@@ -2795,8 +2796,39 @@ class RiverApi extends ChangeNotifier {
     await matrix.ensureWritableRoom(wire);
     guard();
     _pendingSendWires[txn] = wire;
-    final result = await send(wire, engine);
+    var result = await send(wire, engine);
     guard();
+    // The adapter returns this only BEFORE submitting a room event. Never
+    // redirect a retry or automatically acknowledge another identity.
+    if (result['identity_changes'] case final Map changes) {
+      if (attemptedWire != null) {
+        throw StateError(
+          'Delivery is unconfirmed. Check this conversation before sending again.',
+        );
+      }
+      _pendingSendWires.remove(txn);
+      final review = reviewIdentityChanges;
+      if (review == null ||
+          !await review(changes.keys.cast<String>().toList())) {
+        throw StateError('Message not sent. Encryption keys changed.');
+      }
+      guard();
+      await engine.action({
+        'action': 'acknowledge_identities',
+        'room': wire,
+        'identity_changes': changes,
+      });
+      guard();
+      _pendingSendWires[txn] = wire;
+      result = await send(wire, engine);
+      guard();
+      if (result['identity_changes'] != null) {
+        _pendingSendWires.remove(txn);
+        throw StateError(
+          'Encryption keys changed again. Review your draft before sending.',
+        );
+      }
+    }
     if (result['encryption_unavailable'] == true) {
       if (attemptedWire != null) {
         throw StateError(
@@ -2804,6 +2836,11 @@ class RiverApi extends ChangeNotifier {
         );
       }
       _pendingSendWires.remove(txn);
+      if (result['no_verified_recipient'] == true) {
+        throw StateError(
+          'No recipient has a verified device yet. Your message was not sent.',
+        );
+      }
       throw StateError(
         'Encryption is unavailable. Try sending again once this conversation is ready.',
       );

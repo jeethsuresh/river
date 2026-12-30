@@ -71,7 +71,8 @@ pub struct MatrixCore {
     #[cfg(any(target_os = "ios", test))]
     pub(crate) ios_store: Option<String>,
     pub(crate) local_key: Option<zeroize::Zeroizing<String>>,
-    temporary: bool,
+    pub(super) temporary: bool,
+    pub(super) crypto_gate: tokio::sync::RwLock<()>,
     pub(crate) own_user: OwnedUserId,
     sliding: Mutex<Option<SlidingSync>>,
     connection_id: String,
@@ -83,6 +84,20 @@ pub struct MatrixCore {
 }
 
 impl MatrixCore {
+    // Every River sender (including a reopened store and WASM) must use the
+    // same policy. The SDK also rotates sessions shared with excluded devices.
+    pub(super) fn client_builder() -> matrix_sdk::ClientBuilder {
+        Client::builder()
+            .with_room_key_recipient_strategy(
+                matrix_sdk_crypto::CollectStrategy::IdentityBasedStrategy,
+            )
+            .with_encryption_settings(matrix_sdk::encryption::EncryptionSettings {
+                backup_download_strategy:
+                    matrix_sdk::encryption::BackupDownloadStrategy::AfterDecryptionFailure,
+                ..Default::default()
+            })
+    }
+
     pub async fn open(
         homeserver: String,
         expected_user: String,
@@ -119,13 +134,8 @@ impl MatrixCore {
         let holder = uuid::Uuid::new_v4().to_string();
         #[cfg(not(target_family = "wasm"))]
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let builder = Client::builder()
+        let builder = Self::client_builder()
             .homeserver_url(homeserver.clone())
-            .with_encryption_settings(matrix_sdk::encryption::EncryptionSettings {
-                backup_download_strategy:
-                    matrix_sdk::encryption::BackupDownloadStrategy::AfterDecryptionFailure,
-                ..Default::default()
-            })
             .respect_login_well_known(false)
             .handle_refresh_tokens()
             .cross_process_store_config(
@@ -238,6 +248,7 @@ impl MatrixCore {
             ios_store: None,
             local_key: None,
             temporary: false,
+            crypto_gate: Default::default(),
             own_user,
             verification_flows,
             device_activity: Mutex::default(),
@@ -247,6 +258,12 @@ impl MatrixCore {
             polling: Mutex::new(()),
             closed: AtomicBool::new(false),
         }
+    }
+
+    pub(super) fn crypto_access(&self) -> Result<tokio::sync::RwLockReadGuard<'_, ()>> {
+        self.crypto_gate
+            .try_read()
+            .context("Encryption is being reset.")
     }
 
     pub(crate) fn active(&self) -> Result<()> {
@@ -449,7 +466,7 @@ impl MatrixCore {
             .flatten();
         let verified = own_device
             .as_ref()
-            .is_some_and(|device| device.is_verified());
+            .is_some_and(|device| device.is_verified() && device.is_cross_signed_by_owner());
         let name = own_device.as_ref().and_then(|device| device.display_name());
         Ok(json!({"rooms": rooms, "user_id": self.own_user,
             "device_id": self.client.device_id(), "device_name":name,"device_verified": verified})
@@ -624,11 +641,17 @@ impl MatrixCore {
         content: String,
         transaction: String,
     ) -> Result<String> {
+        let _gate = self.crypto_access()?;
         let room = self.writable_room(&room)?;
         let mut content: Value = serde_json::from_str(&content)?;
         ensure!(content.is_object(), "Message content must be an object");
         room.request_encryption_state().await.map_err(sdk_error)?;
         self.check_fallback_send(&room).await?;
+        if event_type != "m.reaction"
+            && let Some(result) = self.review_recipients(&room).await?
+        {
+            return Ok(result);
+        }
         if matches!(event_type.as_str(), "m.room.message" | "m.sticker") {
             content["cool.gravitas.river.device.v1"] = self.sender_device().await;
         }
@@ -659,6 +682,8 @@ impl MatrixCore {
         };
         match text("action")? {
             "retry_decryption" => return self.retry_decryption(&data).await,
+            "acknowledge_identities" => return self.acknowledge_identities(&data).await,
+            "reset_devices" => return self.reset_devices(&data).await,
             "rename_device" => return self.rename_device(text("device")?, text("name")?).await,
             "read_link_image" => return super::security::read_link_image(text("image")?),
             "link_payload" => {
@@ -685,9 +710,7 @@ impl MatrixCore {
             "reaction" => {
                 self.reaction(&data).await?;
             }
-            "edit" => {
-                self.edit(&data).await?;
-            }
+            "edit" => return self.edit(&data).await,
             "join" => {
                 let via: Result<Vec<matrix_sdk::ruma::OwnedServerName>> = data["via"]
                     .as_array()

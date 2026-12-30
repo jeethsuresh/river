@@ -17,6 +17,9 @@ args = parser.parse_args()
 sdk = Path(os.environ['ANDROID_HOME'])
 adb = str(sdk / 'platform-tools/adb')
 emulator = str(sdk / 'emulator/emulator')
+# The debug APK includes native libraries for all three Android ABIs.
+# A cold emulator on shared storage can take over two minutes to install it.
+install_timeout = 300
 package = 'cool.gravitas.river'
 component = package + '/.MainActivity'
 output = Path(os.environ['RUNNER_TEMP']) / 'river-auth-return'
@@ -91,7 +94,7 @@ with (output / 'emulator.log').open('w') as log:
             raise AssertionError('Android emulator boot timed out')
         device('shell', 'input', 'keyevent', '82')
         if args.notification_test_apk:
-            device('install', '-r', str(args.apk.resolve()), timeout=120)
+            device('install', '-r', str(args.apk.resolve()), timeout=install_timeout)
             device('shell', 'pm', 'clear', package)
             device('install', '-r', str(args.notification_test_apk.resolve()), timeout=120)
             device('shell', 'pm', 'revoke', package, 'android.permission.POST_NOTIFICATIONS')
@@ -137,7 +140,7 @@ with (output / 'emulator.log').open('w') as log:
                 device('shell', 'chmod', '0644', directory + '/' + name)
                 device('shell', 'chown', '-R', 'system:system', directory)
                 device('shell', 'restorecon', '-RF', directory)
-            device('install', '-r', str(args.matrix_apk.resolve()), timeout=120)
+            device('install', '-r', str(args.matrix_apk.resolve()), timeout=install_timeout)
             device('shell', 'pm', 'clear', package)  # Disposable emulator only.
             for port in [8448, 8449]:
                 device('reverse', f'tcp:{port}', f'tcp:{port}')
@@ -162,7 +165,7 @@ with (output / 'emulator.log').open('w') as log:
                 device('shell', 'am', 'force-stop', package)
             fixture.verify()
         # Also exercise browser returns in the normal River application.
-        device('install', '-r', str(args.apk.resolve()), timeout=120)
+        device('install', '-r', str(args.apk.resolve()), timeout=install_timeout)
         device('logcat', '-c')
         device('shell', 'am', 'start', '-W', '-n', component)
         original = wait_resumed()

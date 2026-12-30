@@ -116,6 +116,32 @@ Future<void> main() async {
     final firstSession = await login('A');
     var first = await open(firstSession, 'A');
     await sync(first, firstSession);
+    // The native first-send test signs a device for this fixture account,
+    // then signs out. Exercise recovery from an unverified browser without
+    // the old private identity before testing setup and QR transfer.
+    final initial = jsonDecode(await first.security()) as Json;
+    if (initial['has_identity'] == true) {
+      progress('reset encryption from a new browser');
+      await verify(
+        initial['device_verified'] == false,
+        'A new browser inherited device trust',
+      );
+      final reset = await first.action(
+        payload: jsonEncode({
+          'action': 'reset_devices',
+          'user': firstSession['user_id'],
+          'device': firstSession['device_id'],
+          'password': 'password123',
+        }),
+      );
+      final restored = jsonDecode(await first.security()) as Json;
+      await verify(
+        (jsonDecode(reset) as Json)['recovery_key'] is String &&
+            restored['device_verified'] == true &&
+            restored['backup_enabled'] == true,
+        'Browser reset did not restore trust and enable recovery',
+      );
+    }
     progress('setup encrypted recovery');
     var setup = jsonDecode(await first.setupRecovery()) as Json;
     if (setup['authentication'] is Map) {
@@ -270,13 +296,16 @@ Future<void> main() async {
     for (var attempt = 0; attempt < 20; attempt++) {
       await sync(second, secondSession);
       await sync(first, saved);
-      if (await hasBody(second, room)) {
+      final status = jsonDecode(await second.security()) as Json;
+      if (status['device_verified'] == true &&
+          status['has_private_identity'] == true &&
+          await hasBody(second, room)) {
         recovered = true;
         break;
       }
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
-    await verify(recovered, 'QR did not recover the old encrypted message');
+    await verify(recovered, 'QR did not verify the device and restore history');
     progress('encrypted attachment');
     final attachment =
         jsonDecode(
@@ -289,13 +318,26 @@ Future<void> main() async {
               ),
             )
             as Json;
-    await sync(second, secondSession);
-    final history = jsonDecode(await second.history(room: room)) as Json;
-    final file =
-        (history['events'] as List).firstWhere(
-              (e) => e['event_id'] == attachment['event_id'],
-            )
-            as Json;
+    await verify(
+      attachment['event_id'] is String && attachment['river_encrypted'] == true,
+      'The attachment was not sent encrypted',
+    );
+    // The room event and its to-device key can arrive in separate syncs.
+    Json? file;
+    for (var attempt = 0; attempt < 20 && file == null; attempt++) {
+      await sync(second, secondSession);
+      final history = jsonDecode(await second.history(room: room)) as Json;
+      for (final event in (history['events'] as List).cast<Json>()) {
+        if (event['event_id'] == attachment['event_id'] &&
+            event['type'] == 'm.room.message' &&
+            event['river_encrypted'] == true &&
+            event['content']['msgtype'] == 'm.file') {
+          file = event;
+          break;
+        }
+      }
+    }
+    if (file == null) throw StateError('Verified device did not decrypt file');
     final bytes = await second.downloadAttachment(
       content: jsonEncode(file['content']),
     );

@@ -26,6 +26,7 @@ import 'river_design.dart';
 import 'profile_avatar.dart';
 import 'destination_widgets.dart';
 import 'matrix_setup.dart';
+import 'matrix_security_widgets.dart' show confirmIdentityChanges;
 import 'device_link_widgets.dart';
 import 'matrix_timeline.dart';
 import 'call_widgets.dart';
@@ -75,6 +76,11 @@ class _RiverAppState extends State<RiverApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    app.reviewIdentityChanges = (users) async {
+      final context = _navigator.currentContext;
+      if (!mounted || context == null) return false;
+      return confirmIdentityChanges(context, users);
+    };
     if (supportsSystemFileShare && widget.boot) {
       sharedFilesChannel.setMethodCallHandler((call) async {
         if (call.method == 'received') await receiveShare();

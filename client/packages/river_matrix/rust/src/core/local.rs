@@ -14,7 +14,7 @@ impl MatrixCore {
         let key = match scope {
             "overview" => "river.ui.v1.overview".to_owned(),
             "media_preferences" => "river.ui.v1.media_preferences".to_owned(),
-            "history" | "draft" | "thread" | "photo_saved" => {
+            "history" | "draft" | "thread" | "identity" | "photo_saved" => {
                 let room_id = matrix_sdk::ruma::RoomId::parse(
                     data["room"].as_str().context("Missing room")?,
                 )?;
