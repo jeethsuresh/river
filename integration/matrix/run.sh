@@ -48,10 +48,10 @@ openssl x509 -req -in "$fixtures/peer.csr" -CA "$fixtures/ca.pem" -CAkey "$fixtu
 rm "$fixtures/ca.key"
 chmod 600 "$fixtures/peer.key"
 docker network create --internal "$name" >/dev/null
-# Each peer has a disposable database. Keep migrations and fixture writes
-# off the build disk shared by the two concurrent federation tests.
+# Keep the disposable Postgres and SDK SQLite stores off the build cache
+# volume. Slow commits there can exceed the federation and sync deadlines.
 docker run -d --name "$name-pg" --network "$name" --network-alias postgres \
-  --tmpfs /var/lib/postgresql/data:rw,size=512m \
+  --tmpfs /pgdata:rw,size=1024m -e PGDATA=/pgdata \
   -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=matrix_interop_native \
   postgres@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea >/dev/null
 for attempt in $(seq 1 60); do
@@ -88,8 +88,11 @@ until docker logs "$name-native" 2>&1 | grep -q 'INTEROP CRYPTO SERVER READY'; d
 done
 echo "Gravitas ($reference_mode) ready after $((SECONDS - started))s"
 docker run --name "$name-client" --network "$name" --security-opt label=disable \
+  --tmpfs /tmp:rw,size=1024m \
   -v "$fixtures/ca.pem:/fixtures/ca.pem:ro" "${client_args[@]}"
 if [[ -n ${4:-} ]]; then
+  # Chromium creates its disposable profile and IndexedDB store under /tmp.
   docker run --name "$name-browser" --network "$name" --security-opt label=disable \
+    --tmpfs /tmp:rw,size=1024m \
     -v "$fixtures/peer.pem:/fixtures/peer.pem:ro" "$4"
 fi

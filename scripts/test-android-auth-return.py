@@ -77,7 +77,8 @@ with (output / 'emulator.log').open('w') as log:
                                 '-camera-back', 'none', '-camera-front', 'none'],
                                stdout=log, stderr=subprocess.STDOUT)
     try:
-        deadline = time.monotonic() + 240
+        # Cold system-image startup can exceed four minutes on shared runners.
+        deadline = time.monotonic() + 600
         while time.monotonic() < deadline:
             assert process.poll() is None, 'Emulator exited before boot'
             try:
