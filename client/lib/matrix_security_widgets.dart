@@ -166,6 +166,45 @@ class _MatrixSecurityPanelState extends State<MatrixSecurityPanel> {
     }
   }
 
+  Future<void> resetDevices(MatrixTransport engine) async {
+    final device = snapshot!['device_id'] as String;
+    final user = messaging.userId!;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _ResetDevicesDialog(
+        user: user,
+        device: device,
+        reset: (password) async {
+          if (!mounted ||
+              !messaging.connected ||
+              messaging.transport != engine ||
+              messaging.userId != user ||
+              messaging.temporary) {
+            throw StateError('The account changed. Check your session first.');
+          }
+          final result = await engine.action({
+            'action': 'reset_devices',
+            'device': device,
+            'user': user,
+            'password': password,
+          });
+          if (!mounted ||
+              !messaging.connected ||
+              messaging.transport != engine) {
+            throw StateError('The account changed. Check your session first.');
+          }
+          setState(() {
+            recoveryKey = null;
+            qr = null;
+            qrFlow = null;
+          });
+          return result['recovery_key'] as String;
+        },
+      ),
+    );
+  }
+
   Future<void> scan(
     MatrixTransport engine,
     String flow, {
@@ -303,6 +342,19 @@ class _MatrixSecurityPanelState extends State<MatrixSecurityPanel> {
                     ),
                 ],
               ),
+              if (!messaging.temporary &&
+                  snapshot!['has_identity'] == true &&
+                  recoveryKey == null)
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    foregroundColor: Theme.of(context).colorScheme.error,
+                  ),
+                  onPressed: busy ? null : () => run(resetDevices),
+                  icon: const Icon(Icons.lock_reset),
+                  label: const Text(
+                    'Reset encryption and sign out other devices',
+                  ),
+                ),
               if (recoveryKey != null)
                 Container(
                   margin: const EdgeInsets.symmetric(vertical: 12),
@@ -368,7 +420,8 @@ class _MatrixSecurityPanelState extends State<MatrixSecurityPanel> {
                 verification(flow),
             ],
           ],
-          if (busy) const LinearProgressIndicator(),
+          if (busy && ModalRoute.isCurrentOf(context) != false)
+            const LinearProgressIndicator(),
           if (error != null)
             Padding(
               padding: const EdgeInsets.only(top: 12),
@@ -761,3 +814,156 @@ class _MatrixQrCameraState extends State<MatrixQrCamera> {
     ],
   );
 }
+
+class _ResetDevicesDialog extends StatefulWidget {
+  const _ResetDevicesDialog({
+    required this.user,
+    required this.device,
+    required this.reset,
+  });
+  final String user, device;
+  final Future<String> Function(String) reset;
+
+  @override
+  State<_ResetDevicesDialog> createState() => _ResetDevicesDialogState();
+}
+
+class _ResetDevicesDialogState extends State<_ResetDevicesDialog> {
+  final password = TextEditingController();
+  String? key, error;
+  bool working = false;
+
+  @override
+  void dispose() {
+    password.dispose();
+    super.dispose();
+  }
+
+  Future<void> reset() async {
+    if (working || key != null || password.text.isEmpty) return;
+    setState(() {
+      working = true;
+      error = null;
+    });
+    try {
+      final pending = widget.reset(password.text);
+      password.clear();
+      final value = await pending;
+      if (mounted) setState(() => key = value);
+    } catch (e) {
+      if (mounted) setState(() => error = e.toString());
+    } finally {
+      if (mounted) setState(() => working = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !working && key == null,
+    child: AlertDialog(
+      scrollable: true,
+      title: Text(
+        key == null ? 'Reset encryption?' : 'Save your new recovery key',
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (key == null) ...[
+            Text(
+              'Only this device (${widget.device}) will stay verified for ${widget.user}. All other Matrix sessions, including inactive devices, will be signed out.',
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'This replaces your encryption identity, backup and recovery key. You may lose older messages if their keys are missing here. Other devices keep any copies they already saved.',
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'People who knew your old identity will see a warning before sending you encrypted messages in each chat.',
+            ),
+            TextField(
+              controller: password,
+              enabled: !working,
+              obscureText: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              decoration: const InputDecoration(labelText: 'Gravitas password'),
+            ),
+            if (working) const LinearProgressIndicator(),
+            if (error != null)
+              Text(
+                error!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+          ] else ...[
+            const Text(
+              'Keep this key in a safe place. You can use it to restore encrypted chats if you lose this device. Your old recovery key no longer works.',
+            ),
+            const SizedBox(height: 16),
+            SelectableText(key!),
+          ],
+        ],
+      ),
+      actions: [
+        if (key == null) ...[
+          TextButton(
+            onPressed: working ? null : () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          ValueListenableBuilder(
+            valueListenable: password,
+            builder: (context, value, _) => FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(context).colorScheme.error,
+              ),
+              onPressed: working || value.text.isEmpty ? null : reset,
+              child: const Text('Reset encryption'),
+            ),
+          ),
+        ] else
+          FilledButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('I saved my key'),
+          ),
+      ],
+    ),
+  );
+}
+
+Future<bool> confirmIdentityChanges(
+  BuildContext context,
+  List<String> users,
+) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: const Text('Encryption keys changed'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'The following accounts have new encryption identities.',
+            ),
+            const SizedBox(height: 12),
+            for (final user in users) SelectableText(user),
+            const SizedBox(height: 12),
+            const Text(
+              'This can happen after a reset. If you weren’t expecting it, confirm the change another way before sending. Continuing accepts these keys only in this chat.',
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Send with new keys'),
+          ),
+        ],
+      ),
+    ) ??
+    false;

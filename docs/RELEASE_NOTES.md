@@ -1,3 +1,9 @@
+# River 0.18.0 (Android build 55)
+
+- New encrypted messages go only to devices signed by their owner. Verify your device before sending or receiving these messages.
+- Reset encryption with your Gravitas password to sign out other Matrix sessions and get a new recovery key. Older messages may be lost if this device lacks their keys.
+- Review a contact’s changed encryption identity before sending in each affected chat.
+
 # River 0.17.0 (Android build 53)
 
 - Name this device during setup and rename recent sessions in Encryption and devices.

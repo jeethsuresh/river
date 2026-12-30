@@ -180,7 +180,7 @@ impl MatrixCore {
             "devices": devices.devices().map(|device| json!({
                 "device_id": device.device_id(), "name": activity.names.get(device.device_id()).map(String::as_str).or_else(|| device.display_name()),
                 "last_seen_ts": activity.last_seen.get(device.device_id()),
-                "verified": device.is_verified(), "cross_signed": device.is_cross_signed_by_owner(),
+                "verified": device.is_verified() && device.is_cross_signed_by_owner(), "cross_signed": device.is_cross_signed_by_owner(),
                 "is_current": Some(device.device_id()) == self.client.device_id()
             })).collect::<Vec<_>>(),
             "requests": requests,
@@ -208,6 +208,7 @@ impl MatrixCore {
     }
 
     pub async fn request_verification(&self, device: String) -> Result<String> {
+        let _gate = self.crypto_access()?;
         self.active()?;
         let encryption = self.client.encryption();
         encryption
@@ -233,6 +234,7 @@ impl MatrixCore {
     }
 
     pub async fn verification_action(&self, flow: String, action: String) -> Result<String> {
+        let _gate = self.crypto_access()?;
         let request = self.own_verification(&flow).await.map_err(sdk_error)?;
         match action.as_str() {
             "accept" => request
@@ -302,6 +304,7 @@ impl MatrixCore {
         device: &str,
         fingerprint: &str,
     ) -> Result<String> {
+        let _gate = self.crypto_access()?;
         let qr = self
             .own_verification(flow)
             .await?
@@ -327,6 +330,7 @@ impl MatrixCore {
         fingerprint: &str,
         code: &str,
     ) -> Result<String> {
+        let _gate = self.crypto_access()?;
         let request = self.own_verification(flow).await?;
         let VerificationRequestState::Ready {
             other_device_data, ..
@@ -351,6 +355,7 @@ impl MatrixCore {
     }
 
     pub async fn verification_qr(&self, flow: String) -> Result<String> {
+        let _gate = self.crypto_access()?;
         let qr = self
             .own_verification(&flow)
             .await
@@ -375,6 +380,7 @@ impl MatrixCore {
     /// Decode the binary QR payload, not a text URL. The maintained crypto SDK
     /// checks the transaction, account, device keys and shared secret.
     pub async fn scan_verification_image(&self, flow: String, bytes: Vec<u8>) -> Result<String> {
+        let _gate = self.crypto_access()?;
         let request = self.own_verification(&flow).await.map_err(sdk_error)?;
         let payload = decode_qr(&bytes)?;
         let data = QrVerificationData::from_bytes(payload)?;
@@ -389,6 +395,7 @@ impl MatrixCore {
     /// This creates a new identity only when none exists. An existing identity
     /// must be recovered or verified, so setup cannot silently replace its keys.
     pub async fn setup_recovery(&self, authentication: Option<String>) -> Result<String> {
+        let _gate = self.crypto_access()?;
         self.active()?;
         let encryption = self.client.encryption();
         let existing = encryption
@@ -419,6 +426,7 @@ impl MatrixCore {
     }
 
     pub async fn recover(&self, recovery_key: String) -> Result<String> {
+        let _gate = self.crypto_access()?;
         self.active()?;
         self.client
             .encryption()
